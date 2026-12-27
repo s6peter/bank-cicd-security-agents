@@ -71,7 +71,10 @@ def main(argv: list[str] | None = None) -> int:
             maximum_patches=args.maximum_patches,
         )
         print(json.dumps(summary, indent=2))
-        return 0
+        return int(any(
+            item.get("status") == "agent_output_unavailable"
+            for item in summary["remediations"]
+        ))
 
     if args.command == "to-sarif":
         findings = [CanonicalFinding.from_dict(item) for item in read_json(args.findings)]

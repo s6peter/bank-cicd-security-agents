@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import os
 from importlib.resources import files
-from typing import Any
+from typing import Any, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from strands import Agent
 from strands.models import BedrockModel
 
@@ -54,6 +54,59 @@ class RemediationSummary(BaseModel):
     rollback: str
 
 
+OutputModel = TypeVar("OutputModel", bound=BaseModel)
+
+
+class StructuredAgentOutputError(RuntimeError):
+    """A specialist did not provide a schema-valid response."""
+
+
+def _invoke_structured(
+    agent: Agent, payload: str, schema: type[OutputModel]
+) -> OutputModel:
+    """Validate every handoff; retry once only for absent or invalid output.
+
+    Some model/SDK combinations return a plain text JSON object rather than
+    populating AgentResult.structured_output. Accept it only after strict
+    schema validation, and never treat a refusal/interrupt as valid evidence.
+    """
+    for attempt in range(2):
+        prompt = payload
+        if attempt:
+            prompt = (
+                "The previous response did not contain a valid structured output. "
+                "Return only a complete JSON object satisfying this schema: "
+                f"{json.dumps(schema.model_json_schema())}\n"
+                "Do not invent missing evidence. Original request follows.\n"
+                f"{payload}"
+            )
+        result = agent(prompt, structured_output_model=schema)
+        stop_reason = getattr(result, "stop_reason", None)
+        if stop_reason in {"guardrail_intervened", "content_filtered", "interrupt"}:
+            raise StructuredAgentOutputError(
+                f"{schema.__name__} response was interrupted or blocked"
+            )
+        output = result.structured_output
+        try:
+            if output is not None:
+                return schema.model_validate(output, strict=True)
+            # Only consider a complete text response, never tool input or a partial message.
+            if stop_reason == "end_turn":
+                message = getattr(result, "message", None) or {}
+                blocks = message.get("content", [])
+                if blocks and all("text" in block for block in blocks):
+                    raw = "".join(block["text"] for block in blocks).strip()
+                    if raw.startswith("```json\n") and raw.endswith("```"):
+                        raw = raw[len("```json\n"):-3].strip()
+                    return schema.model_validate_json(raw, strict=True)
+        except ValidationError:
+            # Never include raw model output in exceptions or audit records.
+            pass
+    raise StructuredAgentOutputError(
+        f"{schema.__name__} returned no valid structured response after two attempts"
+    )
+
+
 def _model() -> BedrockModel:
     return BedrockModel(
         model_id=os.getenv("BEDROCK_MODEL_ID", "us.amazon.nova-pro-v1:0"),
@@ -91,8 +144,7 @@ class SecurityAgentTeam:
         source_context: dict[str, str],
     ) -> TriageOpinion:
         payload = _untrusted_payload(finding, assessment, source_context)
-        result = self.triage_agent(payload, structured_output_model=TriageOpinion)
-        return result.structured_output
+        return _invoke_structured(self.triage_agent, payload, TriageOpinion)
 
     def propose_patch(
         self,
@@ -107,8 +159,7 @@ class SecurityAgentTeam:
             source_context,
             extra={"triage_opinion": opinion.model_dump()},
         )
-        result = self.patch_agent(payload, structured_output_model=ProposedPatch)
-        generated = result.structured_output
+        generated = _invoke_structured(self.patch_agent, payload, ProposedPatch)
         return PatchProposal(
             finding_id=generated.finding_id,
             summary=generated.summary,
@@ -131,8 +182,7 @@ class SecurityAgentTeam:
             source_context,
             extra={"patch_proposal": proposal.to_dict()},
         )
-        result = self.review_agent(payload, structured_output_model=PatchReview)
-        return result.structured_output
+        return _invoke_structured(self.review_agent, payload, PatchReview)
 
     def summarize(
         self,
@@ -150,8 +200,7 @@ class SecurityAgentTeam:
                 "test_results": test_results,
             },
         })
-        result = self.summary_agent(payload, structured_output_model=RemediationSummary)
-        return result.structured_output
+        return _invoke_structured(self.summary_agent, payload, RemediationSummary)
 
 
 def _untrusted_payload(

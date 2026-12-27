@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .agents import SecurityAgentTeam
+from .agents import SecurityAgentTeam, StructuredAgentOutputError
 from .audit import AuditLog
 from .context import collect_context
 from .enrichment import enrich_findings
@@ -91,11 +91,20 @@ class RemediationPipeline:
             return outcome
 
         context = collect_context(self.repo, finding)
-        opinion = self.team.interpret(finding, assessment, context)
-        proposal = self.team.propose_patch(finding, assessment, opinion, context)
-        if proposal.finding_id != finding.finding_id:
-            raise PatchRejected("Patch agent returned the wrong finding ID")
-        review = self.team.review(finding, assessment, proposal, context)
+        try:
+            opinion = self.team.interpret(finding, assessment, context)
+            proposal = self.team.propose_patch(finding, assessment, opinion, context)
+            if proposal.finding_id != finding.finding_id:
+                raise PatchRejected("Patch agent returned the wrong finding ID")
+            review = self.team.review(finding, assessment, proposal, context)
+        except StructuredAgentOutputError as error:
+            outcome.update({
+                "status": "agent_output_unavailable",
+                "reason": str(error),
+                "human_review_required": True,
+            })
+            self.audit.append("agent_output_unavailable", outcome)
+            return outcome
         if not review.approved:
             outcome.update({
                 "reason": "Independent patch-review agent rejected proposal",
