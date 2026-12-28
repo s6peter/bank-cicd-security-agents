@@ -8,12 +8,14 @@ from typing import Any
 from .agents import SecurityAgentTeam, StructuredAgentOutputError
 from .audit import AuditLog
 from .context import collect_context
+from .dependency_evidence import collect_dependency_evidence
 from .enrichment import enrich_findings
 from .ingest import normalize
 from .models import (
     CanonicalFinding,
     Disposition,
     RiskAssessment,
+    Severity,
     read_json,
     write_json,
 )
@@ -130,13 +132,67 @@ class RemediationPipeline:
         })
         return outcome
 
+    def advise(
+        self, finding: CanonicalFinding, assessment: RiskAssessment,
+    ) -> dict[str, Any]:
+        """Produce a review-only ticket draft without any patch or external writes."""
+        evidence = collect_dependency_evidence(self.repo, finding)
+        advisory = {
+            "finding_id": finding.finding_id,
+            "disposition": assessment.disposition.value,
+            "risk_score": assessment.score,
+            "risk_band": assessment.band.value,
+            "human_review_required": True,
+            "applied": False,
+            "finding": {
+                "component": finding.component,
+                "cves": finding.cves,
+                "rule_id": finding.rule_id,
+                "cvss": finding.cvss,
+                "scanner_severity": finding.severity.value,
+                "installed_version": finding.installed_version,
+                "scanner_fixed_version": finding.fixed_version,
+                "package_type": finding.package_type,
+                "location": finding.location.path,
+            },
+            "policy_reasons": assessment.policy_reasons,
+            "dependency_evidence": evidence,
+            "recommended_owner": "Owning application team; confirm ownership",
+            "validation_required": [
+                "Verify dependency chain and vendor advisory",
+                "Verify patched version in the approved registry",
+                "Regenerate dependency files with the package manager",
+                "Run application tests and rescan before human review",
+            ],
+        }
+        if self.team is None:
+            advisory["status"] = "bedrock_not_enabled"
+        else:
+            try:
+                opinion = self.team.interpret(finding, assessment, evidence)
+                advisory["ai_recommendation"] = opinion.model_dump()
+                advisory["status"] = "draft_for_review"
+            except StructuredAgentOutputError:
+                advisory["status"] = "agent_output_unavailable"
+                advisory["reason"] = "No valid AI recommendation; use scanner evidence"
+        self.audit.append("advisory_recorded", {
+            "finding_id": finding.finding_id,
+            "status": advisory["status"],
+            "disposition": assessment.disposition.value,
+            "applied": False,
+        })
+        return advisory
+
     def run(
         self,
         scanner: str,
         scan_path: str | Path,
         apply: bool = False,
         maximum_patches: int = 1,
+        maximum_advisories: int = 10,
     ) -> dict[str, Any]:
+        if maximum_advisories < 0:
+            raise ValueError("maximum_advisories must be non-negative")
         findings, assessments = self.analyze(scanner, scan_path)
         assessment_by_id = {item.finding_id: item for item in assessments}
         candidates = sorted(
@@ -148,6 +204,33 @@ class RemediationPipeline:
             key=lambda item: assessment_by_id[item.finding_id].score,
             reverse=True,
         )[:maximum_patches]
+        advisory_candidates = sorted(
+            (
+                finding for finding in findings
+                if assessment_by_id[finding.finding_id].disposition in {
+                    Disposition.HUMAN_REVIEW, Disposition.BLOCK,
+                }
+                or (
+                    assessment_by_id[finding.finding_id].disposition == Disposition.DEFER
+                    and assessment_by_id[finding.finding_id].band in {
+                        Severity.HIGH, Severity.CRITICAL,
+                    }
+                )
+            ),
+            key=lambda item: (-assessment_by_id[item.finding_id].score, item.finding_id),
+        )
+        advisories = [
+            self.advise(finding, assessment_by_id[finding.finding_id])
+            for finding in advisory_candidates[:maximum_advisories]
+        ] if self.team is not None else []
+        advisory_deferred_ids = [
+            finding.finding_id for finding in advisory_candidates[len(advisories):]
+        ]
+        write_json(self.output_dir / "advisory-tickets.json", {
+            "advisories": advisories,
+            "pending_finding_ids": advisory_deferred_ids,
+            "note": "Drafts only. No ticket or PR has been submitted.",
+        })
         remediations = [
             self.remediate(finding, assessment_by_id[finding.finding_id], apply)
             for finding in candidates
@@ -160,6 +243,8 @@ class RemediationPipeline:
                 for disposition in Disposition
             },
             "remediations": remediations,
+            "advisories": advisories,
+            "pending_advisory_finding_ids": advisory_deferred_ids,
         }
         write_json(self.output_dir / "run-summary.json", summary)
         return summary

@@ -30,6 +30,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--use-bedrock", action="store_true")
     run.add_argument("--apply", action="store_true")
     run.add_argument("--maximum-patches", type=int, default=1)
+    run.add_argument("--maximum-advisories", type=int, default=10)
     run.add_argument("--eol-catalog")
     run.add_argument("--product-map")
     run.add_argument("--kev-catalog")
@@ -69,11 +70,12 @@ def main(argv: list[str] | None = None) -> int:
             scan_path=args.scan,
             apply=args.apply,
             maximum_patches=args.maximum_patches,
+            maximum_advisories=args.maximum_advisories,
         )
         print(json.dumps(summary, indent=2))
         return int(any(
             item.get("status") == "agent_output_unavailable"
-            for item in summary["remediations"]
+            for item in summary["remediations"] + summary.get("advisories", [])
         ))
 
     if args.command == "to-sarif":
