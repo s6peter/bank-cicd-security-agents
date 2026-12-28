@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, Field, ValidationError
 from strands import Agent
 from strands.models import BedrockModel
+from strands.types.exceptions import StructuredOutputException
 
 from .models import CanonicalFinding, Edit, PatchProposal, RiskAssessment
 
@@ -80,7 +81,10 @@ def _invoke_structured(
                 "Do not invent missing evidence. Original request follows.\n"
                 f"{payload}"
             )
-        result = agent(prompt, structured_output_model=schema)
+        try:
+            result = agent(prompt, structured_output_model=schema)
+        except StructuredOutputException:
+            continue
         stop_reason = getattr(result, "stop_reason", None)
         if stop_reason in {"guardrail_intervened", "content_filtered", "interrupt"}:
             raise StructuredAgentOutputError(

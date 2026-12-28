@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .advisory_handoff import run_handoff
 from .audit import AuditLog
 from .models import CanonicalFinding, RiskAssessment, read_json, write_json
 from .pipeline import RemediationPipeline
@@ -34,6 +35,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--eol-catalog")
     run.add_argument("--product-map")
     run.add_argument("--kev-catalog")
+
+    advisory = sub.add_parser("advisory", help="read-only advisory from a scan handoff")
+    advisory.add_argument("--input", required=True, type=Path)
+    advisory.add_argument("--repo", default=".")
+    advisory.add_argument("--output-dir", required=True)
+    advisory.add_argument("--use-bedrock", action="store_true")
 
     export = sub.add_parser("to-sarif", help="convert canonical JSON to enriched SARIF")
     export.add_argument("--findings", required=True)
@@ -76,6 +83,15 @@ def main(argv: list[str] | None = None) -> int:
         return int(any(
             item.get("status") == "agent_output_unavailable"
             for item in summary["remediations"] + summary.get("advisories", [])
+        ))
+
+    if args.command == "advisory":
+        result = run_handoff(RemediationPipeline(
+            repo=args.repo, output_dir=args.output_dir, use_bedrock=args.use_bedrock,
+        ), args.input)
+        print(f"Advisory drafts: {len(result['advisories'])}")
+        return int(any(
+            item["status"] == "agent_output_unavailable" for item in result["advisories"]
         ))
 
     if args.command == "to-sarif":

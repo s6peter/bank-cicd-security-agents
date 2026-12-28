@@ -137,3 +137,19 @@ Use the existing manually approved Controlled Bedrock remediation workflow with
 the advisory artifact can be inspected without changing dependencies. The local
 CLI supports `--use-bedrock --maximum-patches 0 --maximum-advisories 10` for an
 advisory-only run; calling Bedrock requires authorized AWS credentials.
+
+### Integrated handoff after an enterprise scan
+
+Once the workflow definitions have been reviewed and merged to main, the regular
+enterprise scan produces bounded `advisory-inputs.json` even without AWS
+credentials. If its Trivy policy gate fails, GitHub automatically triggers
+`AI advisory for blocked security findings`. Same-repository PR, main-push and
+scheduled runs qualify. The new workflow checks the exact upstream job/gate and
+downloads that run's evidence as data, checks out only trusted default-branch
+code, and uses the existing protected security-remediation environment. A
+reviewer may approve that environment before the AI call; no manual workflow
+dispatch is necessary. The advisory job has read-only GitHub access, no patch
+command, no issue/PR write permission, and never changes the original gate.
+Review `advisory-evidence-<source-run-id>/advisory-tickets.json` in the successor
+workflow. This initial automatic handoff covers dependency findings from Trivy;
+extend it to other scanners after equivalent evidence validation.

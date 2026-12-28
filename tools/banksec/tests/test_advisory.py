@@ -102,3 +102,24 @@ def test_go_advisory_evidence_and_escape(tmp_path):
     assert "golang.org/x/text v0.39.0 // indirect" in evidence["matching_declarations"]
     finding.location.path = "../go.mod"
     assert collect_dependency_evidence(tmp_path, finding) == {}
+
+
+def test_integrated_handoff_keeps_upstream_gate_failed(tmp_path):
+    from banksec_agents.advisory_handoff import run_handoff
+
+    scan, web = _fixture(tmp_path)
+    upstream = RemediationPipeline(repo=tmp_path, output_dir=tmp_path / "scan-output")
+    upstream.run("trivy", scan)
+    assert main(["gate", "--assessments", str(tmp_path / "scan-output/assessments.json")]) == 1
+    original = (web / "package-lock.json").read_bytes()
+    downstream = RemediationPipeline(repo=tmp_path, output_dir=tmp_path / "ai-output")
+    downstream.team = Mock()
+    downstream.team.interpret.return_value = _opinion()
+    result = run_handoff(downstream, tmp_path / "scan-output/advisory-inputs.json")
+    assert len(result["advisories"]) == 1
+    assert result["advisories"][0]["risk_score"] == 70
+    assert result["advisories"][0]["applied"] is False
+    assert result["advisories"][0]["status"] == "draft_for_review"
+    downstream.team.propose_patch.assert_not_called()
+    downstream.team.review.assert_not_called()
+    assert (web / "package-lock.json").read_bytes() == original
