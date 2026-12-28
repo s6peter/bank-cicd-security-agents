@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .advisory_packet import limit_evidence, write_packet
 from .agents import SecurityAgentTeam, StructuredAgentOutputError
 from .audit import AuditLog
 from .context import collect_context
@@ -138,7 +139,7 @@ class RemediationPipeline:
     ) -> dict[str, Any]:
         """Produce a review-only ticket draft without any patch or external writes."""
         if evidence is None:
-            evidence = collect_dependency_evidence(self.repo, finding)
+            evidence = limit_evidence(collect_dependency_evidence(self.repo, finding))
         advisory = {
             "finding_id": finding.finding_id,
             "disposition": assessment.disposition.value,
@@ -222,10 +223,7 @@ class RemediationPipeline:
             key=lambda item: (-assessment_by_id[item.finding_id].score, item.finding_id),
         )
         # Unprivileged scan produces only bounded data; never executable content.
-        write_json(self.output_dir / "advisory-inputs.json", [{
-            "finding": finding.to_dict(include_raw=False),
-            "dependency_evidence": collect_dependency_evidence(self.repo, finding),
-        } for finding in advisory_candidates[:100]])
+        write_packet(self.output_dir / "advisory-inputs.json", self.repo, advisory_candidates)
         advisories = [
             self.advise(finding, assessment_by_id[finding.finding_id])
             for finding in advisory_candidates[:maximum_advisories]

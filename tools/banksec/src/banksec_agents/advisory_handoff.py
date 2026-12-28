@@ -6,14 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .advisory_packet import MAX_BYTES, MAX_INPUTS, compact_finding, limit_evidence
 from .models import CanonicalFinding, Disposition, Severity, write_json
 from .pipeline import RemediationPipeline
 from .policy import decide
 from .risk import score_finding
-
-MAX_BYTES = 2_000_000
-MAX_INPUTS = 100
-MAX_EVIDENCE_CHARS = 12_000
 
 
 def run_handoff(
@@ -24,15 +21,23 @@ def run_handoff(
         raise ValueError("maximum must be between zero and ten")
     if source.stat().st_size > MAX_BYTES:
         raise ValueError("advisory input exceeds size limit")
-    records = json.loads(source.read_text(encoding="utf-8"))
-    if not isinstance(records, list) or len(records) > MAX_INPUTS:
+    packet = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(packet, dict):
+        raise ValueError("invalid advisory packet")
+    records = packet.get("records")
+    omitted_count = packet.get("omitted_count")
+    total = packet.get("total_eligible")
+    if (not isinstance(records, list) or len(records) > MAX_INPUTS
+            or type(omitted_count) is not int or omitted_count < 0
+            or type(total) is not int or total != omitted_count + len(records)):
         raise ValueError("invalid advisory input list")
     candidates = []
     seen = set()
     for record in records:
         if not isinstance(record, dict) or not isinstance(record.get("finding"), dict):
             raise ValueError("invalid advisory record")
-        finding = CanonicalFinding.from_dict(record["finding"])
+        original = CanonicalFinding.from_dict(record["finding"])
+        finding = CanonicalFinding.from_dict(compact_finding(original))
         if finding.finding_id in seen:
             continue
         seen.add(finding.finding_id)
@@ -45,18 +50,7 @@ def run_handoff(
         supplied = record.get("dependency_evidence", {})
         if not isinstance(supplied, dict):
             raise ValueError("invalid dependency evidence")
-        evidence = {}
-        budget = MAX_EVIDENCE_CHARS
-        for key, value in supplied.items():
-            path = Path(key)
-            if (path.is_absolute() or ".." in path.parts
-                    or path.name not in {"package.json", "package-lock.json", "go.mod"}
-                    or not isinstance(value, str)):
-                continue
-            if budget <= 0:
-                break
-            evidence[key] = value[:budget]
-            budget -= len(evidence[key])
+        evidence = limit_evidence(supplied)
         candidates.append((finding, assessment, evidence))
     candidates.sort(key=lambda item: (-item[1].score, item[0].finding_id))
     advisories = [
@@ -66,6 +60,8 @@ def run_handoff(
     result = {
         "advisories": advisories,
         "pending_finding_ids": [item[0].finding_id for item in candidates[maximum:]],
+        "omitted_upstream_count": omitted_count,
+        "full_evidence": "Use the exact upstream Trivy artifact for omitted findings",
         "note": "Untrusted source evidence; drafts only, not patches or submitted tickets.",
     }
     write_json(pipeline.output_dir / "advisory-tickets.json", result)

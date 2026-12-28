@@ -153,3 +153,11 @@ command, no issue/PR write permission, and never changes the original gate.
 Review `advisory-evidence-<source-run-id>/advisory-tickets.json` in the successor
 workflow. This initial automatic handoff covers dependency findings from Trivy;
 extend it to other scanners after equivalent evidence validation.
+
+The handoff is intentionally compact: only normalized policy-selected vulnerability
+records and matching dependency requirements are included. The full Trivy report,
+normalized findings and assessments remain in the upstream evidence artifact.
+Long descriptions and reference lists are bounded; the packet records the number
+of findings omitted by its byte or record budget, and the consumer reports pending
+finding IDs and omitted count rather than implying complete coverage. The most
+urgent findings are selected first, with at most ten AI investigations per run.

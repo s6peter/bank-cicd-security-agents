@@ -123,3 +123,26 @@ def test_integrated_handoff_keeps_upstream_gate_failed(tmp_path):
     downstream.team.propose_patch.assert_not_called()
     downstream.team.review.assert_not_called()
     assert (web / "package-lock.json").read_bytes() == original
+
+
+def test_large_scan_packet_only_contains_bounded_vulnerabilities(tmp_path):
+    from banksec_agents.advisory_packet import MAX_BYTES, write_packet
+
+    findings = [
+        CanonicalFinding.create(
+            scanner="trivy", rule_id=f"CVE-{index}", title="test",
+            description="x" * 20_000, severity="high",
+            component="body-parser", installed_version="2.3.0", fixed_version="2.4.0",
+        )
+        for index in range(150)
+    ]
+    path = tmp_path / "advisory-inputs.json"
+    packet = write_packet(path, tmp_path, findings)
+    assert path.stat().st_size <= MAX_BYTES
+    assert packet["total_eligible"] == 150
+    assert len(packet["records"]) == 100
+    assert packet["omitted_count"] == 50
+    assert packet["records"][0]["finding"]["component"] == "body-parser"
+    assert len(packet["records"][0]["finding"]["description"]) < 20_000
+    assert "raw" not in packet["records"][0]["finding"]
+    assert findings[0].description == "x" * 20_000
