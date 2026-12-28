@@ -51,9 +51,23 @@ class RemediationPipeline:
         self,
         scanner: str,
         scan_path: str | Path,
+        image_service: str | None = None,
     ) -> tuple[list[CanonicalFinding], list[RiskAssessment]]:
         document = read_json(scan_path)
         findings = normalize(scanner, document)
+        if image_service:
+            if scanner != "trivy" or image_service not in {
+                "api-python", "web-node", "worker-go",
+            }:
+                raise ValueError("unrecognized image scan target")
+            # SARIF locations point to the owning Dockerfile rather than a transient image tag.
+            # Preserve original scanner data inside the full finding record.
+            for item in findings:
+                item.location.path = f"services/{image_service}/Dockerfile"
+                item.location.start_line = item.location.end_line = 1
+                values = item.to_dict()
+                values["finding_id"] = ""
+                item.finding_id = CanonicalFinding.create(**values).finding_id
         enrichment = enrich_findings(
             findings,
             eol_catalog=self.eol_catalog,
@@ -193,10 +207,11 @@ class RemediationPipeline:
         apply: bool = False,
         maximum_patches: int = 1,
         maximum_advisories: int = 10,
+        image_service: str | None = None,
     ) -> dict[str, Any]:
         if maximum_advisories < 0:
             raise ValueError("maximum_advisories must be non-negative")
-        findings, assessments = self.analyze(scanner, scan_path)
+        findings, assessments = self.analyze(scanner, scan_path, image_service)
         assessment_by_id = {item.finding_id: item for item in assessments}
         candidates = sorted(
             (

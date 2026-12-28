@@ -32,15 +32,17 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--apply", action="store_true")
     run.add_argument("--maximum-patches", type=int, default=1)
     run.add_argument("--maximum-advisories", type=int, default=10)
+    run.add_argument("--image-service", choices=["api-python", "web-node", "worker-go"])
     run.add_argument("--eol-catalog")
     run.add_argument("--product-map")
     run.add_argument("--kev-catalog")
 
     advisory = sub.add_parser("advisory", help="read-only advisory from a scan handoff")
-    advisory.add_argument("--input", required=True, type=Path)
+    advisory.add_argument("--input", required=True, type=Path, action="append")
     advisory.add_argument("--repo", default=".")
     advisory.add_argument("--output-dir", required=True)
     advisory.add_argument("--use-bedrock", action="store_true")
+    advisory.add_argument("--summary", type=Path)
 
     export = sub.add_parser("to-sarif", help="convert canonical JSON to enriched SARIF")
     export.add_argument("--findings", required=True)
@@ -78,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             apply=args.apply,
             maximum_patches=args.maximum_patches,
             maximum_advisories=args.maximum_advisories,
+            image_service=args.image_service,
         )
         print(json.dumps(summary, indent=2))
         return int(any(
@@ -89,6 +92,28 @@ def main(argv: list[str] | None = None) -> int:
         result = run_handoff(RemediationPipeline(
             repo=args.repo, output_dir=args.output_dir, use_bedrock=args.use_bedrock,
         ), args.input)
+        if args.summary:
+            def escape(value):
+                return str(value).replace("|", "&#124;").replace("\n", " ").replace(
+                    "<", "&lt;"
+                ).replace(">", "&gt;").replace("@", "&#64;")
+            with args.summary.open("a", encoding="utf-8") as handle:
+                handle.write("## AI advisory: review required (not release approval)\n")
+                handle.write("| Finding | Component | Scanner fix | Score | Status |\n")
+                handle.write("|---|---|---|---:|---|\n")
+                for item in result["advisories"]:
+                    finding = item["finding"]
+                    fields = (
+                        finding["rule_id"], finding["component"],
+                        finding["scanner_fixed_version"], item["risk_score"], item["status"],
+                    )
+                    handle.write("| " + " | ".join(escape(v) for v in fields) + " |\n")
+                handle.write(
+                    f"Pending: {len(result['pending_finding_ids'])}; "
+                    f"omitted upstream: {result['omitted_upstream_count']}.\n"
+                    "Full recommendations: download the advisory evidence artifact. "
+                    "The original security gate is unchanged.\n"
+                )
         print(f"Advisory drafts: {len(result['advisories'])}")
         return int(any(
             item["status"] == "agent_output_unavailable" for item in result["advisories"]

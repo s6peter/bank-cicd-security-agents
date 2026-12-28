@@ -25,9 +25,9 @@ jobs:
     permissions:
       actions: read
     outputs:
-      blocked: ${{ steps.gate.outputs.blocked }}
+      artifacts: ${{ steps.gate.outputs.artifacts }}
     steps:
-      - name: Confirm Trivy policy gate failed
+      - name: Select only scanner jobs with failed policy gates
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,17 +36,25 @@ jobs:
         run: |
           set -euo pipefail
           jobs=$(gh api "repos/$REPO/actions/runs/$SOURCE_RUN/jobs?filter=latest&per_page=100")
-          if jq -e '.jobs[] | select(.name == "trivy-filesystem-scan") |
-            .steps[] | select(.name == "Enforce high-risk policy gate"
-                              and .conclusion == "failure")' <<< "$jobs" >/dev/null; then
-            echo "blocked=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "blocked=false" >> "$GITHUB_OUTPUT"
-          fi
+          artifacts=$(jq -c '[
+            .jobs[] |
+            select(any(.steps[]?; .conclusion == "failure" and
+              (.name == "Enforce high-risk policy gate" or
+               .name == "Enforce high-risk Semgrep policy gate" or
+               .name == "Enforce high-risk image policy gate"))) |
+            .name |
+            if . == "trivy-filesystem-scan" then "trivy-evidence"
+            elif test("^image-scan-(api-python|web-node|worker-go)$")
+              then sub("^image-scan-"; "image-evidence-")
+            elif test("^semgrep-(python|go|node|javascript-typescript)$")
+              then sub("^semgrep-"; "semgrep-evidence-")
+            else empty end
+          ] | unique' <<< "$jobs")
+          echo "artifacts=$artifacts" >> "$GITHUB_OUTPUT"
 
   advisory:
     needs: qualify
-    if: needs.qualify.outputs.blocked == 'true'
+    if: needs.qualify.outputs.artifacts != '[]' && needs.qualify.outputs.artifacts != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Keep the existing protected environment and IAM trust policy.
@@ -73,11 +81,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
+          ARTIFACTS: ${{ needs.qualify.outputs.artifacts }}
         run: |
           set -euo pipefail
-          gh run download "$SOURCE_RUN" --repo "$REPO" --name trivy-evidence \
-            --dir "$RUNNER_TEMP/banksec-input"
-          test -f "$RUNNER_TEMP/banksec-input/artifacts/trivy/advisory-inputs.json"
+          mkdir -p "$RUNNER_TEMP/banksec-input"
+          while IFS= read -r artifact; do
+            gh run download "$SOURCE_RUN" --repo "$REPO" --name "$artifact" \
+              --dir "$RUNNER_TEMP/banksec-input/$artifact"
+          done < <(jq -r '.[]' <<< "$ARTIFACTS")
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
           role-to-assume: ${{ vars.BANKSEC_BEDROCK_ROLE_ARN }}
@@ -90,12 +101,54 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts/advisory
           printf '%s\n' "$SOURCE_RUN" > artifacts/advisory/source-run.txt
-          .venv/bin/banksec advisory \
-            --input "$RUNNER_TEMP/banksec-input/artifacts/trivy/advisory-inputs.json" \
-            --repo . --output-dir artifacts/advisory --use-bedrock
+          args=()
+          while IFS= read -r -d '' packet; do args+=(--input "$packet"); done \
+            < <(find "$RUNNER_TEMP/banksec-input" -type f -name advisory-inputs.json -print0)
+          test "${#args[@]}" -gt 0
+          .venv/bin/banksec advisory "${args[@]}" --repo . \
+            --output-dir artifacts/advisory --use-bedrock --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: advisory-evidence-${{ github.event.workflow_run.id }}
           path: artifacts/advisory/
           retention-days: 30
+
+  developer-feedback:
+    name: Link advisory evidence in the developer pull request
+    needs: advisory
+    if: always() && needs.advisory.result == 'success' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post one evidence link for the current PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+        run: |
+          set -euo pipefail
+          pr=$(jq -r 'if length == 1 then .[0].number else empty end' <<< "$PRS")
+          if [[ ! "$pr" =~ ^[0-9]+$ ]]; then
+            echo "No unambiguous pull request; evidence remains in Actions."
+            exit 0
+          fi
+          details=$(gh api "repos/$REPO/pulls/$pr")
+          if ! jq -e --arg sha "$SOURCE_SHA" --arg repo "$REPO" \
+            '.state == "open" and .head.sha == $sha and .head.repo.full_name == $repo' \
+            <<< "$details" >/dev/null; then
+            echo "Pull request changed or is closed; not posting stale findings."
+            exit 0
+          fi
+          marker="<!-- banksec-advisory-$SOURCE_RUN -->"
+          if gh api --paginate "repos/$REPO/issues/$pr/comments" \
+            --jq '.[].body' | grep -Fq "$marker"; then
+            echo "Already linked"; exit 0
+          fi
+          gh pr comment "$pr" --repo "$REPO" --body "$marker
+          **Security advisory review available.** The original security gate remains blocked.
+          [AI recommendations and evidence](https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID).
+          Verify proposed fixes with the owning application team before changing code."

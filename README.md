@@ -161,3 +161,28 @@ Long descriptions and reference lists are bounded; the packet records the number
 of findings omitted by its byte or record budget, and the consumer reports pending
 finding IDs and omitted count rather than implying complete coverage. The most
 urgent findings are selected first, with at most ten AI investigations per run.
+
+### End-to-end enterprise CI layout
+
+1. **Developer PR:** four Semgrep jobs and Trivy repository/SCA scan publish SARIF
+   to GitHub Security. Tests and dependency review validate the proposed change.
+2. **Candidate artifact:** an isolated matrix builds the three application
+   images, generates CycloneDX SBOMs and scans the exact images with Trivy. Image
+   ID, SBOM, raw scanner results, SARIF and advisory packet are retained together.
+   These are local runner candidate images; no registry publication or deployment.
+3. **Inventory:** the trusted main push submits the exact image SBOM's package
+   URLs and available dependency relationships to GitHub's dependency graph, with
+   a stable per-service snapshot correlator. Vulnerable inventory is still useful
+   for monitoring; submitting it does not approve release.
+4. **AI investigation:** failed source, Semgrep or image security gates trigger
+   one automatic advisory workflow. It gathers only the matched evidence packets,
+   processes the highest-risk ten findings across them, and emits review drafts.
+   The protected environment controls Bedrock access, with no patch credentials.
+5. **Developer feedback:** the advisory workflow summary and artifact show the
+   findings and draft recommendations. A separate least-privilege publisher links
+   that evidence on the matching open pull request, only if its head has not moved.
+6. **Release readiness:** a single aggregate check requires the applicable tests,
+   source and image gates, and main-branch inventory submission. It does not deploy.
+   The application team fixes dependencies through reviewed PRs, with rescanning.
+   A real release system would push/sign only the exact approved image digest and
+   require this gate before promotion; no production registry or cluster is configured.

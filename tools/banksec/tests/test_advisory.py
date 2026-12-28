@@ -146,3 +146,45 @@ def test_large_scan_packet_only_contains_bounded_vulnerabilities(tmp_path):
     assert len(packet["records"][0]["finding"]["description"]) < 20_000
     assert "raw" not in packet["records"][0]["finding"]
     assert findings[0].description == "x" * 20_000
+
+
+def test_multiple_source_and_image_packets_share_global_budget(tmp_path):
+    from banksec_agents.advisory_handoff import run_handoff
+
+    scan, _ = _fixture(tmp_path)
+    source = RemediationPipeline(repo=tmp_path, output_dir=tmp_path / "source")
+    source.run("trivy", scan)
+    image = RemediationPipeline(repo=tmp_path, output_dir=tmp_path / "image")
+    image.run("trivy", scan, image_service="web-node")
+    downstream = RemediationPipeline(repo=tmp_path, output_dir=tmp_path / "ai")
+    downstream.team = Mock()
+    downstream.team.interpret.return_value = _opinion()
+    result = run_handoff(downstream, [
+        tmp_path / "source/advisory-inputs.json", tmp_path / "image/advisory-inputs.json",
+    ], maximum=1)
+    assert len(result["advisories"]) == 1
+    assert len(result["pending_finding_ids"]) == 1
+    assert downstream.team.interpret.call_count == 1
+    downstream.team.propose_patch.assert_not_called()
+    evidence = json.loads((tmp_path / "image/findings.json").read_text())
+    assert evidence[0]["location"]["path"] == "services/web-node/Dockerfile"
+
+
+def test_dependency_snapshot_retains_purls_and_relationships(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts/sbom_snapshot.py"
+    spec = importlib.util.spec_from_file_location("snapshot_script", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    a, b = "pkg:npm/express@5.1.0", "pkg:npm/body-parser@2.3.0"
+    doc = {"bomFormat": "CycloneDX", "components": [
+        {"bom-ref": "a", "purl": a}, {"bom-ref": "b", "purl": b},
+    ], "dependencies": [{"ref": "a", "dependsOn": ["b"]}]}
+    snap = module.snapshot(doc, "web-node", "a" * 40, "refs/heads/main", "1", "o/r")
+    packages = snap["manifests"]["built-image:web-node"]["resolved"]
+    assert packages[a]["dependencies"] == [b]
+    assert packages[b]["package_url"] == b
+    assert snap["job"]["correlator"] == "banksec-image-web-node"
