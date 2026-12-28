@@ -57,14 +57,9 @@ def collect_dependency_evidence(
             if isinstance(manifest.get(field), dict) and component in manifest[field]
         }
         if manifest:
-            direct_dependencies = manifest.get("dependencies", {})
-            if not isinstance(direct_dependencies, dict):
-                direct_dependencies = {}
             output[manifest_path.as_posix()] = json.dumps({
                 "declared_direct": direct,
-                "direct_dependency_names": sorted(
-                    name for name in direct_dependencies
-                )[:MAX_MATCHES],
+                "note": "Only the affected component's direct declaration is included.",
             })
         packages = _json(root, lock_path).get("packages", {})
         matches = []

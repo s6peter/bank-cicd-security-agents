@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .advisory_packet import limit_evidence, write_packet
 from .agents import SecurityAgentTeam, StructuredAgentOutputError
 from .audit import AuditLog
 from .context import collect_context
@@ -50,9 +51,23 @@ class RemediationPipeline:
         self,
         scanner: str,
         scan_path: str | Path,
+        image_service: str | None = None,
     ) -> tuple[list[CanonicalFinding], list[RiskAssessment]]:
         document = read_json(scan_path)
         findings = normalize(scanner, document)
+        if image_service:
+            if scanner != "trivy" or image_service not in {
+                "api-python", "web-node", "worker-go",
+            }:
+                raise ValueError("unrecognized image scan target")
+            # SARIF locations point to the owning Dockerfile rather than a transient image tag.
+            # Preserve original scanner data inside the full finding record.
+            for item in findings:
+                item.location.path = f"services/{image_service}/Dockerfile"
+                item.location.start_line = item.location.end_line = 1
+                values = item.to_dict()
+                values["finding_id"] = ""
+                item.finding_id = CanonicalFinding.create(**values).finding_id
         enrichment = enrich_findings(
             findings,
             eol_catalog=self.eol_catalog,
@@ -134,9 +149,11 @@ class RemediationPipeline:
 
     def advise(
         self, finding: CanonicalFinding, assessment: RiskAssessment,
+        evidence: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Produce a review-only ticket draft without any patch or external writes."""
-        evidence = collect_dependency_evidence(self.repo, finding)
+        if evidence is None:
+            evidence = limit_evidence(collect_dependency_evidence(self.repo, finding))
         advisory = {
             "finding_id": finding.finding_id,
             "disposition": assessment.disposition.value,
@@ -190,10 +207,11 @@ class RemediationPipeline:
         apply: bool = False,
         maximum_patches: int = 1,
         maximum_advisories: int = 10,
+        image_service: str | None = None,
     ) -> dict[str, Any]:
         if maximum_advisories < 0:
             raise ValueError("maximum_advisories must be non-negative")
-        findings, assessments = self.analyze(scanner, scan_path)
+        findings, assessments = self.analyze(scanner, scan_path, image_service)
         assessment_by_id = {item.finding_id: item for item in assessments}
         candidates = sorted(
             (
@@ -219,6 +237,8 @@ class RemediationPipeline:
             ),
             key=lambda item: (-assessment_by_id[item.finding_id].score, item.finding_id),
         )
+        # Unprivileged scan produces only bounded data; never executable content.
+        write_packet(self.output_dir / "advisory-inputs.json", self.repo, advisory_candidates)
         advisories = [
             self.advise(finding, assessment_by_id[finding.finding_id])
             for finding in advisory_candidates[:maximum_advisories]

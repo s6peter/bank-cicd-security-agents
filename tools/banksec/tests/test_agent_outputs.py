@@ -96,3 +96,12 @@ def test_cli_returns_nonzero_when_agent_output_unavailable(monkeypatch, tmp_path
     pipeline.run.return_value = {"remediations": [{"status": "agent_output_unavailable"}]}
     monkeypatch.setattr(cli, "RemediationPipeline", Mock(return_value=pipeline))
     assert cli.main(["run", "--scanner", "trivy", "--scan", str(tmp_path / "scan.json")]) == 1
+
+
+def test_sdk_structured_output_exception_is_handled():
+    from strands.types.exceptions import StructuredOutputException
+
+    agent = Mock(side_effect=StructuredOutputException("Invalid model output"))
+    with pytest.raises(StructuredAgentOutputError, match="two attempts"):
+        _invoke_structured(agent, "request", TriageOpinion)
+    assert agent.call_count == 2

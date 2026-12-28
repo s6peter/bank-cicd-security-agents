@@ -29,8 +29,11 @@ def to_sarif(
             },
         })
         rule = rules[finding.rule_id]
-        if rule["helpUri"] is None:
-            rule.pop("helpUri")
+        if not rule.get("helpUri"):
+            if finding.references:
+                rule["helpUri"] = finding.references[0]
+            else:
+                rule.pop("helpUri", None)
         assessment = assessments.get(finding.finding_id)
         properties: dict[str, Any] = {
             "banksecFindingId": finding.finding_id,
