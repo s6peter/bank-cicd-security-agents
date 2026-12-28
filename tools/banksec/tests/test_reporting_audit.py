@@ -33,3 +33,21 @@ def test_audit_chain_detects_tampering(tmp_path):
     records[0] = json.dumps(record)
     path.write_text("\n".join(records) + "\n", encoding="utf-8")
     assert not log.verify()
+
+
+def test_sarif_duplicate_rule_without_references():
+    from banksec_agents.models import CanonicalFinding
+    from banksec_agents.reporting import to_sarif
+
+    findings = [
+        CanonicalFinding.create(
+            scanner="trivy", rule_id="CVE-DUP", title="test", description="test",
+            severity="high", component=package,
+        )
+        for package in ("lib-one", "lib-two")
+    ]
+    sarif = to_sarif(findings)
+    run = sarif["runs"][0]
+    assert len(run["results"]) == 2
+    assert len(run["tool"]["driver"]["rules"]) == 1
+    assert "helpUri" not in run["tool"]["driver"]["rules"][0]
