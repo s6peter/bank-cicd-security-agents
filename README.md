@@ -120,3 +120,20 @@ banksec verify-audit artifacts/demo/audit.jsonl
 
 The remediation workflow is intentionally separate and manually approved. The pull-request workflow
 does not receive AWS credentials.
+
+### AI advisory triage for findings requiring human review
+
+The controlled Bedrock workflow now collects limited dependency evidence for restricted
+findings and asks the existing finding interpreter for a **read-only recommendation**.
+It writes `artifacts/advisory-tickets.json` with the authoritative scan facts, risk
+assessment, dependency evidence, recommendation and validation checklist. The
+default limit is ten advisories per run, highest risk first; remaining finding IDs
+are recorded. No issue or PR is opened from this advisory; high-risk findings
+never enter the automatic patch applier. Model output is untrusted until reviewed.
+The independent enterprise security scan and high-risk gate remain unchanged.
+
+Use the existing manually approved Controlled Bedrock remediation workflow with
+`apply_patch=false`; after review and deployment of the code to the default branch,
+the advisory artifact can be inspected without changing dependencies. The local
+CLI supports `--use-bedrock --maximum-patches 0 --maximum-advisories 10` for an
+advisory-only run; calling Bedrock requires authorized AWS credentials.
