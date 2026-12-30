@@ -195,7 +195,9 @@ jobs:
       - name: Build the candidate image (no push or deploy)
         run: |
           set -euo pipefail
-          docker build --pull --tag "$IMAGE" "services/$SERVICE"
+          docker build --pull --tag "$IMAGE" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" "services/$SERVICE"
           mkdir -p "artifacts/image-$SERVICE"
           docker image inspect --format '{{.Id}}' "$IMAGE" > "artifacts/image-$SERVICE/image-id.txt"
       - name: Generate CycloneDX SBOM of the built image
@@ -245,7 +247,31 @@ jobs:
         with:
           name: image-evidence-${{ matrix.service }}
           path: artifacts/image-${{ matrix.service }}/
+          overwrite: true
           retention-days: 30
+
+      - name: Preserve the exact scanned candidate for trusted-main publication
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate-$SERVICE"
+          mkdir -p "$candidate"
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE")" = \
+            "$(cat "artifacts/image-$SERVICE/image-id.txt")"
+          cp "artifacts/image-$SERVICE/image-id.txt" "$candidate/image-id.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$candidate/source-sha.txt"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$candidate/run-id.txt"
+          docker save "$IMAGE" | gzip -1 > "$candidate/image.tar.gz"
+          (cd "$candidate" && sha256sum image.tar.gz > image.tar.gz.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: approved-candidate-${{ matrix.service }}
+          path: ${{ runner.temp }}/candidate-${{ matrix.service }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
 
   dependency-inventory:
     name: Submit built-image SBOM inventory to dependency graph
@@ -413,3 +439,37 @@ jobs:
             test "$SONAR" = skipped
           fi
           echo "Candidate passed security and build checks; no deployment performed"
+
+  publish-approved-images:
+    name: Publish approved images to GHCR
+    needs: [release-readiness]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.release-readiness.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Download and validate every scanned image before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash tools/banksec/scripts/publish_images.sh validate
+      - name: Publish exact images and verify registry digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash tools/banksec/scripts/publish_images.sh publish
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-image-manifest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/banksec-release/release-images.json
+          if-no-files-found: error
+          retention-days: 30

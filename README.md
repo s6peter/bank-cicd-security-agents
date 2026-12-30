@@ -2,7 +2,7 @@
 
 BankSec is a working, enterprise-style DevSecOps lab using a multi-language voting application. It demonstrates secure CI, software supply-chain visibility, private scanner access, short-lived cloud identity, AI-assisted security triage, and centralized vulnerability and remediation tracking. The security decision is deterministic: neither an AI recommendation nor a successful reporting job can override a failed security gate.
 
-**Current verified milestone (December 30, 2026):** GitHub Actions scanned the merged commit, SonarQube rejected its security rating, Amazon Bedrock analyzed the matching findings, DefectDojo recorded six findings, and Jira received three prioritized remediation bugs. A subsequent run updated the same tickets without duplicating them. Release readiness remained blocked. This is a lab, not a deployed bank application or a production authorization.
+**Current verified milestone (December 30, 2026):** GitHub Actions scanned the merged commit, SonarQube rejected its security rating, Amazon Bedrock analyzed the matching findings, DefectDojo recorded six findings, and Jira received three prioritized remediation bugs. A subsequent run updated the same tickets without duplicating them. Release readiness remained blocked until the source fixes in PR 59; [run 114](https://github.com/s6peter/bank-cicd-security-agents/actions/runs/52846346817) subsequently passed after the lab-only coverage requirement was removed, with security rating A and zero open SonarQube issues. This is a lab, not a deployed bank application or a production authorization.
 
 ## Architecture at a glance
 
@@ -29,7 +29,9 @@ flowchart TD
     SBOM --> Inventory[Trusted-main dependency graph / Dependabot]
     Inventory --> Gate
     Sonar --> Gate
-    Gate -->|Required gates pass| Ready[Release ready; no deployment in lab]
+    Gate -->|Required gates pass| Ready[Release ready]
+    Ready -->|Trusted main only| Registry[GHCR: exact scanned images]
+    Registry -.-> QA[Separate CD: OpenShift QA, planned]
     Gate -->|Qualifying security failure| Block[Release blocked]
     Block --> Evidence[Bounded normalized finding evidence from exact run]
     Evidence --> Agent[Strands finding interpreter on GitHub runner]
@@ -100,7 +102,7 @@ The SonarQube issues API returns current branch state, not an immutable historic
 
 ### Stage 3 — Build and validate the exact candidate images
 
-The Docker matrix builds `api-python`, `web-node`, and `worker-go` from the checked-out commit, tagging each candidate with the commit SHA and recording its local image ID. These are local runner images, not published release artifacts.
+The Docker matrix builds `api-python`, `web-node`, and `worker-go` from the checked-out commit, tagging each candidate with the commit SHA and recording its local image ID. These are local runner candidates until the trusted-main publication job succeeds.
 
 - **Anchore SBOM action (Syft)** generates a CycloneDX JSON SBOM per candidate image, including application dependencies and installed OS packages.
 - **Trivy image scanning** evaluates each actual built image, including base-image packages and application dependencies. This complements early repository SCA; the repository check alone cannot guarantee the assembled image is secure.
@@ -112,9 +114,13 @@ The Docker matrix builds `api-python`, `web-node`, and `worker-go` from the chec
 
 The `Enterprise release readiness (no deployment)` job aggregates applicable SAST, SCA, tests, dependency review, image gates, and trusted-main SonarQube and dependency-submission results. Scanner or infrastructure errors cannot be treated as a pass. BankSec policy gates use the deterministic risk assessment; SonarQube independently enforces its own quality gate.
 
-A green run is a validated candidate, not a deployment. A red security gate blocks release readiness. The lab intentionally contains vulnerable examples so the failure and remediation path can be demonstrated. The original failed run stays failed even if the separate AI advisory succeeds.
+A green release-readiness gate authorizes publication of the validated candidates, not deployment. A red security gate blocks release readiness. The lab intentionally contains vulnerable examples so the failure and remediation path can be demonstrated. The original failed run stays failed even if the separate AI advisory succeeds.
 
-### Stage 5 — Automatically investigate real blocked findings
+### Stage 5 — Publish approved images (trusted main only)
+
+After all required gates pass, the final CI job publishes the same scanned images to GitHub Container Registry. Image archives are retained for one day on successful trusted-main image jobs; PRs and scheduled scans cannot publish. The publisher downloads the same-run archives and evidence, verifies the source commit, run identity, SHA-256 checksum and Docker image IDs before any push, then uses the job's `GITHUB_TOKEN` with `packages: write`. No personal write token is needed. Each tag includes the source SHA and run/attempt; the registry manifest digest is verified against the scanned image ID and a pull by digest. The release manifest records all three immutable digest references; deployment must consume the successful manifest rather than infer approval from an individual registry tag. GHCR package access is managed separately from repository visibility. No deployment occurs here. Candidate archives in this public lab repository must never contain runtime credentials or confidential data.
+
+### Stage 6 — Automatically investigate real blocked findings
 
 [AI advisory for blocked security findings](.github/workflows/security-advisory.yml) is an event-driven successor (`workflow_run`) to the enterprise scan. It does not run continuously or execute a model on every successful scan.
 
@@ -124,7 +130,7 @@ A green run is a validated candidate, not a deployment. A red security gate bloc
 - The finding interpreter produces a structured draft: scanner/rule IDs, severity and deterministic risk score, affected component/file/line, business impact, exploit scenario, known evidence, uncertainties, proposed remediation, and validation checklist. It may identify potentially reachable paths or missing evidence, but **does not independently prove exploitability, reachability, active credentials, or business impact**. SonarQube risk/severity mapping is not CVSS; a BankSec risk score is not a CVSS score.
 - `advisory-tickets.json`, `audit.jsonl`, `source-run.txt`, and the Actions summary preserve the recommendation, audit, and source linkage. The read-only model job cannot write tickets, alter code, or change the gate. Same-repository PR runs can receive a separate deduplicated advisory evidence-link comment, only when the open PR still points to the exact scanned head.
 
-### Stage 6 — Centralize vulnerability visibility and remediation
+### Stage 7 — Centralize vulnerability visibility and remediation
 
 After a successful advisory from a **trusted main push**, a separate deterministic publisher runs in `security-reporting`. It authenticates and retrieves its own application credentials; the model has no direct access to Jira, DefectDojo, or Secrets Manager write operations.
 
@@ -179,30 +185,15 @@ This gives a DevSecOps engineer traceability from the scanned commit, through th
 
 ## 4. Controls, boundaries and next steps
 
-- **No deployment yet.** A future GitOps/CD stage can publish the exact approved image to a private registry, sign its immutable digest and attach SBOM/provenance attestations, update Helm values in the GitOps repository via a reviewed PR, and let Argo CD deploy to the development Kubernetes cluster. Those release and deployment controls are proposed, not demonstrated here. No production cluster or registry promotion is configured.
-- **No autonomous high-risk patching.** A separate [manual remediation workflow](.github/workflows/security-remediate.yml) requires environment review. Policy allows only bounded eligible patches with independent review, tests, protected paths, and a proposed PR; never automatic merge. The main automatic advisory is read-only. SonarQube findings are all review-only. Manual remediation and a full developer fix → re-scan → green release loop are not demonstrated by the reporting evidence above.
+- **Separate CD, no deployment yet.** CI publishes approved images to GHCR; a future CD workflow will deploy the recorded immutable digests to isolated OpenShift QA, followed by DAST. Image signing, admission verification and GitOps promotion through reviewed Helm values and Argo CD remain future enhancements.
+- **No autonomous high-risk patching.** A separate [manual remediation workflow](.github/workflows/security-remediate.yml) requires environment review. Policy allows only bounded eligible patches with independent review, tests, protected paths, and a proposed PR; never automatic merge. The main automatic advisory is read-only. SonarQube findings are all review-only. The actual source remediation and green re-scan are verified by PR 59 and run 114; automatically closing external tickets/findings is not implemented.
 - **Coverage is not completeness.** Semgrep, CodeQL, SonarQube and Trivy have different rules and coverage. Trivy supports secret scanning, but the current normalizer handles vulnerabilities and misconfigurations, not Trivy `Secrets` records; do not claim end-to-end secret detection from that path. SonarQube identified the hard-coded-secret findings used for the lab. JFrog Artifactory/Xray, DAST, image signing and Kubernetes admission enforcement are not integrated in this repository.
 - **GitHub feature conditions.** This is a public repository with CodeQL default setup. The YAML currently skips Dependency Review on private repos (including licensed private repos unless the condition is changed), and SBOM attestation is limited to public push runs. SARIF upload is best-effort; evidence artifacts remain available even where Code Scanning access is unavailable. On private repos, check feature entitlement and explicitly configure license policy rather than assuming it is enforced. GitHub Actions evidence has retention limits (typically 30 days, build/SBOM 90 days); enterprise retention and access policies should be defined accordingly.
 - **Security triage process.** Add an explicit Jira review queue/status and direct scanner/finding hyperlinks. Human validation, SLA/ownership, exception handling and a confirmed remediation/closure loop are the next practical steps. Never infer closure solely from an absent finding in a filtered advisory. Review and rotate tokens; the lab token has bounded lifetime and the source systems' rotation must be coordinated.
 
 ## 5. Run locally (development and deterministic testing)
 
-```bash
-docker compose up --build
-```
-
-Open `http://localhost:3100`. Useful API calls:
-
-```bash
-curl http://localhost:8000/health
-curl http://localhost:8000/options
-curl http://localhost:8000/results
-curl -X POST http://localhost:8000/votes \
-  -H 'content-type: application/json' \
-  -d '{"season":"summer"}'
-```
-
-Stop containers without losing data using `docker compose down`. Only use `docker compose down -v` if you intend to delete the local database volume and its data.
+Follow [secure local startup and voting test](services/SECURE-LOCAL-START.md) to supply runtime database and Flask secrets, start the Compose application, and test the CSRF-protected voting endpoint.
 
 Run the deterministic BankSec demo and tests (no Bedrock call):
 
