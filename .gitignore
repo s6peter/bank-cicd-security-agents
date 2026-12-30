@@ -15,3 +15,7 @@ intelligence/
 .bedrock-agentcore.yaml
 Dockerfile.generated
 services/worker-go/season-worker
+
+# Local runtime credentials (never commit)
+.env
+.env.*

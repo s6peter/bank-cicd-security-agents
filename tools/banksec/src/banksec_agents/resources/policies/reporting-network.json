@@ -1,0 +1,4 @@
+{
+  "defectdojo_allowed_cidr": "100.64.0.0/10",
+  "description": "RFC 6598 shared address space used by the lab tailnet. The runner also requires scoped Tailscale access and a separate API token."
+}
