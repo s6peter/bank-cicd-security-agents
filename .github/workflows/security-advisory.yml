@@ -41,9 +41,11 @@ jobs:
             select(any(.steps[]?; .conclusion == "failure" and
               (.name == "Enforce high-risk policy gate" or
                .name == "Enforce high-risk Semgrep policy gate" or
-               .name == "Enforce high-risk image policy gate"))) |
+               .name == "Enforce high-risk image policy gate" or
+               .name == "Enforce SonarQube security quality gate"))) |
             .name |
-            if . == "trivy-filesystem-scan" then "trivy-evidence"
+            if . == "SonarQube main analysis and quality gate" then "sonarqube-evidence"
+            elif . == "trivy-filesystem-scan" then "trivy-evidence"
             elif test("^image-scan-(api-python|web-node|worker-go)$")
               then sub("^image-scan-"; "image-evidence-")
             elif test("^semgrep-(python|go|node|javascript-typescript)$")
@@ -82,6 +84,9 @@ jobs:
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
           ARTIFACTS: ${{ needs.qualify.outputs.artifacts }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/banksec-input"
@@ -89,6 +94,14 @@ jobs:
             gh run download "$SOURCE_RUN" --repo "$REPO" --name "$artifact" \
               --dir "$RUNNER_TEMP/banksec-input/$artifact"
           done < <(jq -r '.[]' <<< "$ARTIFACTS")
+          if jq -e 'index("sonarqube-evidence") != null' <<< "$ARTIFACTS" >/dev/null; then
+            test "$SOURCE_EVENT" = push
+            test "$SOURCE_BRANCH" = main
+            jq -e --arg sha "$SOURCE_SHA" \
+              '.project == "bank-cicd-security-agents" and .source_sha == $sha and
+               .quality_gate == "ERROR" and .security_failed == true and .issue_count > 0' \
+              "$RUNNER_TEMP/banksec-input/sonarqube-evidence/sonar-analysis.json" >/dev/null
+          fi
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
           role-to-assume: ${{ vars.BANKSEC_BEDROCK_ROLE_ARN }}

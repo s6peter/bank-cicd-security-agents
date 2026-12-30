@@ -310,6 +310,13 @@ jobs:
           set -euo pipefail
           test -n "$SONAR_HOST_URL"
           curl --silent --show-error --fail --connect-timeout 10 --max-time 30 "$SONAR_HOST_URL/api/system/status" | jq -e '.status == "UP"' > /dev/null
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install trusted finding normalization
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install './tools/banksec'
       - name: Assume the Queen G SonarQube secret-reader role using GitHub OIDC
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
@@ -318,7 +325,8 @@ jobs:
           allowed-account-ids: "730335466485"
           role-session-name: banksec-sonar-${{ github.run_id }}
           role-duration-seconds: 900
-      - name: Analyze trusted main and enforce SonarQube quality gate
+      - name: Analyze trusted main and collect SonarQube gate evidence
+        id: sonar
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_SECRET_ARN: ${{ vars.BANKSEC_SONAR_SECRET_ARN }}
@@ -332,12 +340,47 @@ jobs:
           export SONAR_TOKEN
           unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
           echo "SonarQube analysis token retrieved securely from AWS Secrets Manager."
+          mkdir -p "$RUNNER_TEMP/sonar-meta" artifacts/sonarqube
+          python tools/banksec/scripts/sonar_collect.py --before "$RUNNER_TEMP/sonar-meta/before.json"
           docker run --rm --network host --user "$(id -u):$(id -g)" \
             -e SONAR_HOST_URL -e SONAR_TOKEN -e SONAR_USER_HOME=/tmp/.sonar \
             -v "$GITHUB_WORKSPACE:/usr/src" -w /usr/src \
+            -v "$RUNNER_TEMP/sonar-meta:/sonar-meta" \
             sonarsource/sonar-scanner-cli@sha256:8bb84373f00346f9a579adb7ccb2999f8cd050ab7167fa9ae08a16069de03c84 \
             -Dsonar.working.directory=/tmp/banksec-scannerwork \
-            -Dsonar.scanner.skipJreProvisioning=true
+            -Dsonar.scanner.skipJreProvisioning=true \
+            -Dsonar.scanner.metadataFilePath=/sonar-meta/report-task.txt \
+            -Dsonar.scm.revision="$GITHUB_SHA" \
+            -Dsonar.qualitygate.wait=false
+          python tools/banksec/scripts/sonar_collect.py \
+            --before "$RUNNER_TEMP/sonar-meta/before.json" \
+            --task-file "$RUNNER_TEMP/sonar-meta/report-task.txt" \
+            --sha "$GITHUB_SHA" --output "$RUNNER_TEMP/sonar-meta"
+          unset SONAR_TOKEN
+          cp "$RUNNER_TEMP/sonar-meta/sonar-analysis.json" artifacts/sonarqube/
+          .venv/bin/banksec run --scanner sonarqube \
+            --scan "$RUNNER_TEMP/sonar-meta/sonar-issues.json" --repo . \
+            --output-dir artifacts/sonarqube
+      - name: Upload bounded SonarQube security evidence
+        if: steps.sonar.outputs.security_failed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sonarqube-evidence
+          path: |
+            artifacts/sonarqube/advisory-inputs.json
+            artifacts/sonarqube/sonar-analysis.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Enforce SonarQube security quality gate
+        if: steps.sonar.outputs.security_failed == 'true'
+        run: |
+          echo "SonarQube security quality gate failed; release remains blocked."
+          exit 1
+      - name: Enforce remaining SonarQube quality gate
+        if: steps.sonar.outputs.security_failed != 'true'
+        env:
+          QUALITY_GATE: ${{ steps.sonar.outputs.quality_gate }}
+        run: test "$QUALITY_GATE" = OK
 
   release-readiness:
     name: Enterprise release readiness (no deployment)
