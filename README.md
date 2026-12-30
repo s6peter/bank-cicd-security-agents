@@ -1,58 +1,197 @@
-# Enterprise Multi-Language Voting App + BankSec CI/CD
+# BankSec: Enterprise DevSecOps CI/CD and AI-assisted vulnerability remediation
 
-This repository is organized as an enterprise-style monorepo. It contains:
+BankSec is a working, enterprise-style DevSecOps lab using a multi-language voting application. It demonstrates secure CI, software supply-chain visibility, private scanner access, short-lived cloud identity, AI-assisted security triage, and centralized vulnerability and remediation tracking. The security decision is deterministic: neither an AI recommendation nor a successful reporting job can override a failed security gate.
 
-- a sample multi-language voting application under `services/`
-- the reusable BankSec CI/CD security remediation framework under `tools/banksec/`
-- GitHub Actions workflows under `.github/workflows/`
-- shared scanner and remediation policy under `config/` and `policies/`
+**Current verified milestone (December 30, 2026):** GitHub Actions scanned the merged commit, SonarQube rejected its security rating, Amazon Bedrock analyzed the matching findings, DefectDojo recorded six findings, and Jira received three prioritized remediation bugs. A subsequent run updated the same tickets without duplicating them. Release readiness remained blocked. This is a lab, not a deployed bank application or a production authorization.
 
-The sample app asks: **What is your favorite season?**
+## Architecture at a glance
 
-## Layout
+```mermaid
+flowchart TD
+    PR[Developer opens PR] --> CI[GitHub Actions: Enterprise security scan]
+    CI --> SAST[Semgrep SAST and GitHub CodeQL]
+    CI --> SCA[Trivy repository SCA and dependency review]
+    CI --> Tests[Ruff, pytest, package build and SBOM]
+    CI --> Images[Docker candidate images]
+    Images --> SBOM[Anchore Syft: CycloneDX SBOM]
+    Images --> ImageScan[Trivy image vulnerability scan]
+    SAST --> GH[GitHub Security: SARIF]
+    SCA --> GH
+    ImageScan --> GH
+    SAST --> Gate[Deterministic release-readiness gate]
+    SCA --> Gate
+    Tests --> Gate
+    ImageScan --> Gate
+    PR --> Merge[Reviewed PR and required checks pass]
+    Merge --> Main[Trusted main push: repeat CI validation]
+    Main --> CI
+    Main --> Sonar[Private SonarQube SAST / quality gate]
+    SBOM --> Inventory[Trusted-main dependency graph / Dependabot]
+    Inventory --> Gate
+    Sonar --> Gate
+    Gate -->|Required gates pass| Ready[Release ready; no deployment in lab]
+    Gate -->|Qualifying security failure| Block[Release blocked]
+    Block --> Evidence[Bounded normalized finding evidence from exact run]
+    Evidence --> Agent[Strands finding interpreter on GitHub runner]
+    Agent --> Bedrock[Amazon Bedrock: Nova Pro]
+    Bedrock --> Advisory[Read-only structured AI advisory and audit]
+    Advisory --> Dojo[DefectDojo: centralized findings]
+    Advisory --> Jira[Jira: critical / high remediation bugs]
+    Dojo --> Review[DevSecOps / AppSec validates evidence and risk]
+    Jira --> Review
+    Review -->|Valid: assign to owner| Fix[Developer fixes via reviewed PR]
+    Fix --> PR
+    Review -->|False positive or exception| Triage[Document justification and authorized disposition]
+```
+
+The diagram is a logical flow. GitHub executes several checks in parallel on both PRs and main pushes; the diagram does not imply a sequential job dependency or that a PR's successful check releases an image.
+
+## Repository layout and application
 
 ```text
 .
 ├── .github/
 │   ├── workflows/
-│   │   ├── security-scan.yml
-│   │   └── security-remediate.yml
+│   │   ├── security-scan.yml       # PR/main/weekly security CI
+│   │   ├── security-advisory.yml   # event-driven AI, reporting, PR feedback
+│   │   ├── security-remediate.yml  # separately approved patch workflow
+│   │   └── oidc-debug.yml          # manually invoked OIDC claims diagnostic
 │   └── dependabot.yml
-├── config/
-│   └── semgrep.yml
-├── policies/
-│   └── remediation-policy.json
+├── config/semgrep.yml              # source scanning rules
+├── policies/remediation-policy.json
+├── sonar-project.properties         # trusted-main SonarQube project settings
 ├── services/
-│   ├── api-python/       # Flask API that stores votes
-│   ├── web-node/         # Node/Express web UI
-│   └── worker-go/        # Go worker that reads vote totals
-├── tools/
-│   └── banksec/          # CI/CD security agent framework
-└── docker-compose.yml
+│   ├── api-python/                 # Python / Flask API
+│   ├── web-node/                   # Node.js / Express web UI
+│   └── worker-go/                  # Go background worker
+├── tools/banksec/                  # reusable security automation framework
+└── docker-compose.yml               # local application and PostgreSQL
 ```
 
-## Services
+The sample application asks **What is your favorite season?** The Flask service exposes voting and results APIs, the Express web service proxies them, the Go worker reads vote totals, and PostgreSQL stores votes.
 
-| Service | Language | Purpose |
-|---|---|---|
-| `services/api-python` | Python / Flask | REST API for options, votes, results |
-| `services/web-node` | Node.js / Express | Browser UI and API proxy |
-| `services/worker-go` | Go | Background worker that logs vote totals |
-| `db` | Postgres | Stores vote records |
+## 1. End-to-end pipeline flow
 
-## Run Locally
+### Stage 1 — Pull-request validation (shift left)
+
+A developer commits changes and opens a PR. The [Enterprise security scan](.github/workflows/security-scan.yml) is triggered on PRs, pushes to `main`, and a weekly schedule.
+
+- **Ruff and pytest** lint and test the BankSec Python tooling, build its wheel, and generate repository SBOM/provenance evidence. These are BankSec tooling tests, not a claim that every application service has comprehensive unit or integration tests.
+- **Semgrep** runs SAST for Python, JavaScript/TypeScript, Go, and Node using `config/semgrep.yml`. It detects source-code patterns and produces JSON plus normalized SARIF.
+- **GitHub CodeQL** default setup independently analyzes Actions, Go, Python, and JavaScript/TypeScript; its analyses passed on PR 57. It is configured in GitHub, not a YAML job in this repository.
+- **Trivy filesystem scanning** identifies vulnerable repository dependencies. BankSec normalizes scanner results, applies a deterministic risk policy, and fails the gate for high/critical risk.
+- **GitHub Dependency Review** evaluates changed dependencies on public-repository PRs, fails on high-severity vulnerabilities, and denies GPL-3.0/AGPL-3.0 licenses. Repo visibility and GitHub feature access matter.
+- Candidate container builds, SBOM generation, and image scans also run on PRs for early feedback, as described in Stage 3.
+
+The aggregate release-readiness check fails when an applicable required check fails. Branch protection/rulesets must require the intended checks and approval to enforce a merge block. PR jobs do not have the credentials to access the private SonarQube or external reporting services; SonarQube Community Build is used on trusted main, not native PR analysis.
+
+### Stage 2 — Trusted main validation
+
+After required checks and review, a merge triggers a fresh run against the actual trusted commit. The workflow repeats the applicable repository scans, tooling tests, candidate builds and image scans. Dependency Review is PR-specific, so it is skipped after merge.
+
+The trusted-main **SonarQube Community Build** job uses the root `sonar-project.properties` (project key `bank-cicd-security-agents`, source paths `services` and `tools/banksec/src`). The server and its dedicated PostgreSQL database run privately in Docker on a lab VM.
+
+1. An ephemeral GitHub-hosted runner joins the private network through Tailscale workload identity federation, restricted to the SonarQube service port.
+2. GitHub Actions exchanges its signed OIDC token with AWS STS for 15-minute, least-privilege credentials in the Queen G AWS account. The role reads only the required analysis-token secret from AWS Secrets Manager.
+3. The scanner CLI runs in a digest-pinned container, using the runtime token, uploads the analysis, waits for its compute-engine task, and evaluates the exact analysis ID's quality gate.
+4. BankSec's custom quality gate requires security rating **A**. A verified security-rating failure is collected into a bounded advisory packet. The job then fails deliberately, blocking release readiness. Connectivity/scanner/other quality-gate failures also fail closed, but do not automatically qualify as SonarQube security findings.
+
+The SonarQube issues API returns current branch state, not an immutable historical issue export. The collector verifies the matching source SHA, time window, advancing analysis timestamp, and lack of a concurrent change during collection; it records provenance rather than claiming historical certainty.
+
+### Stage 3 — Build and validate the exact candidate images
+
+The Docker matrix builds `api-python`, `web-node`, and `worker-go` from the checked-out commit, tagging each candidate with the commit SHA and recording its local image ID. These are local runner images, not published release artifacts.
+
+- **Anchore SBOM action (Syft)** generates a CycloneDX JSON SBOM per candidate image, including application dependencies and installed OS packages.
+- **Trivy image scanning** evaluates each actual built image, including base-image packages and application dependencies. This complements early repository SCA; the repository check alone cannot guarantee the assembled image is secure.
+- BankSec retains raw scan output, normalized findings, risk assessments, SARIF, SBOM, image ID, and advisory evidence together. The workflow verifies the same image ID before enforcing its gate. SARIF is published to GitHub Security on a best-effort basis before gate enforcement.
+- On trusted main pushes, dependency inventories from those exact CycloneDX SBOMs are submitted through GitHub's Dependency Submission API into the **GitHub dependency graph**. Stable per-service correlators support continuous dependency monitoring and Dependabot alerts for supported packages. The inventory is valuable even when the gate fails; submitting it does not approve the release.
+- GitHub's SBOM attestation binds the repository/build SBOM to the BankSec wheel on public push runs. This is not container-image signing or a registry-promotion control. See `.github/dependabot.yml` for weekly updates across pip, npm, Go modules, Docker, and GitHub Actions.
+
+### Stage 4 — Deterministic security decision
+
+The `Enterprise release readiness (no deployment)` job aggregates applicable SAST, SCA, tests, dependency review, image gates, and trusted-main SonarQube and dependency-submission results. Scanner or infrastructure errors cannot be treated as a pass. BankSec policy gates use the deterministic risk assessment; SonarQube independently enforces its own quality gate.
+
+A green run is a validated candidate, not a deployment. A red security gate blocks release readiness. The lab intentionally contains vulnerable examples so the failure and remediation path can be demonstrated. The original failed run stays failed even if the separate AI advisory succeeds.
+
+### Stage 5 — Automatically investigate real blocked findings
+
+[AI advisory for blocked security findings](.github/workflows/security-advisory.yml) is an event-driven successor (`workflow_run`) to the enterprise scan. It does not run continuously or execute a model on every successful scan.
+
+- A qualifier inspects the exact upstream workflow jobs and selects only artifacts whose named security-policy gate actually failed (Semgrep, Trivy filesystem/image, or trusted-main SonarQube security-rating gate). Failed scanner setup, unrelated test errors, and fork-origin runs are not a reason to send code to the model.
+- The advisory job checks out trusted default-branch code and downloads the matched evidence as data. For SonarQube the source SHA, project, failed gate, and issue count must match. Bounded normalized records, not unrestricted raw reports, are the input. At most ten advisories are processed per run, prioritized by deterministic risk; omissions/pending findings are recorded.
+- The **Strands Agents** Python application runs on the ephemeral GitHub runner, not as a permanently running service. It calls **Amazon Nova Pro** (`us.amazon.nova-pro-v1:0`) via Amazon Bedrock in the lab's separate Bedrock AWS account. OIDC/STS supplies temporary model-invocation credentials. The main-only `security-advisory` environment is automatic; the role is limited to the approved model. Inference is invoked only when needed.
+- The finding interpreter produces a structured draft: scanner/rule IDs, severity and deterministic risk score, affected component/file/line, business impact, exploit scenario, known evidence, uncertainties, proposed remediation, and validation checklist. It may identify potentially reachable paths or missing evidence, but **does not independently prove exploitability, reachability, active credentials, or business impact**. SonarQube risk/severity mapping is not CVSS; a BankSec risk score is not a CVSS score.
+- `advisory-tickets.json`, `audit.jsonl`, `source-run.txt`, and the Actions summary preserve the recommendation, audit, and source linkage. The read-only model job cannot write tickets, alter code, or change the gate. Same-repository PR runs can receive a separate deduplicated advisory evidence-link comment, only when the open PR still points to the exact scanned head.
+
+### Stage 6 — Centralize vulnerability visibility and remediation
+
+After a successful advisory from a **trusted main push**, a separate deterministic publisher runs in `security-reporting`. It authenticates and retrieves its own application credentials; the model has no direct access to Jira, DefectDojo, or Secrets Manager write operations.
+
+| Destination | Purpose | What BankSec sends |
+| --- | --- | --- |
+| **DefectDojo** | Security team's centralized AppSec findings dashboard | All normalized findings in the bounded advisory, including low and medium risk, with scanner identification, source, location, risk, review-only mitigation/impact and evidence links. |
+| **Jira Cloud** | Developer remediation work tracking | Critical/high risk bugs only: title, priority, affected file/line, risk, proposed fix, validation, uncertainty/impact, source/advisory run links, and linked DefectDojo finding ID. |
+| **GitHub Security / Actions** | Repository-level visibility and CI/audit evidence | SARIF, dependency inventory, raw/normalized scanner artifacts, scan gate results and AI draft/audit artifacts. |
+
+DefectDojo uses a dedicated BankSec product, engagement, and scoped API importer. Tailscale permits the reporting runner to reach only the private DefectDojo service port. AWS STS credentials for the reporting role in Queen G permit reading only the DefectDojo and Jira secrets. The publisher imports or reimports into a stable test with stable finding IDs, and leaves `close_old_findings=false` because the advisory is a filtered shortlist, not proof that missing findings were fixed. Previously recorded low-risk findings remain visible for security review.
+
+Jira uses a scoped API token retrieved from Secrets Manager. The publisher searches for an exact stable finding label in the configured project before creating or updating an issue. The deterministic risk band maps **Critical → Highest** and **High → High**, on creation and subsequent update. Medium/low risk do not create developer tickets by this policy. Reimport and repeated publication do not deliberately create duplicate findings or Jira issues. Jira status is not automatically changed; existing tickets are not closed automatically. The first DefectDojo import contains the initial AI advisory; a reimport preserves stable identity and records import history, while Jira receives updated advisory text.
+
+**Human review:** AI recommendations and scanner findings are unverified drafts. The DevSecOps/AppSec reviewer opens the original scanner evidence and validates the issue, location, severity, real exposure/reachability, fix feasibility, and business context. If valid, the reviewer assigns it to the owning developer; if invalid, document the rationale and use the approved false-positive/exception process. The current Jira bugs begin in To Do, with an explicit human-review-required warning. A dedicated security-review status or approval queue is a recommended next enhancement, not an enforced control in today's Jira workflow.
+
+Developers open remediation PRs, rerun CI, and security verifies the fix through the actual scanner/gate. An approved exception is a separate human risk decision with documented ownership, controls, expiration and approval; AI cannot approve it. An updated or closed Jira issue alone does not unblock a failed pipeline.
+
+## 2. Identity, secrets, and private network access
+
+The two AWS accounts serve different purposes: Queen G stores application integration secrets; the separate Bedrock lab account hosts model invocation. No long-lived AWS keys are needed for the automatic CI jobs.
+
+| GitHub environment | Identity and access | Allowed operation |
+| --- | --- | --- |
+| `sonar-main` | GitHub OIDC → AWS STS in Queen G; Tailscale workload identity | Read only the SonarQube analysis token; reach only the private scanner service. |
+| `security-advisory` | GitHub OIDC → AWS STS in Bedrock account | Invoke the approved Nova Pro model and generate read-only analysis. No external ticket or code writes. |
+| `security-reporting` | GitHub OIDC → AWS STS in Queen G; separate tagged Tailscale identity | Read only the two reporting tokens; import to BankSec DefectDojo and publish Jira bugs. Private reachability is restricted separately from application authentication. |
+| `security-remediation` | Separate approval-protected environment and Bedrock role | Manually approved, policy-controlled patch proposal branch/PR; no auto-merge. |
+
+The GitHub OIDC provider is trusted by each applicable IAM role. Trust conditions bind the repository's identity and designated environment; the environment constrains allowed branches. AWS STS checks the audience and token claims before returning short-lived credentials. GitHub role/model/secret identifiers and service settings are variables where appropriate; `SONAR_HOST_URL` is a GitHub environment secret in this lab. Integration token values are centrally stored in AWS Secrets Manager, encrypted with KMS, read at runtime, and not committed or printed. Treat the tokens like passwords. In production, rotate integration credentials at their source and update the vault; token rotation is separate from encryption-key rotation. Automatic token rotation has not been configured in this lab.
+
+Tailscale provides encrypted private connectivity, not permission to use the underlying application. SonarQube and DefectDojo still require separate application API tokens. Temporary tagged runners have distinct network grants for the scanner (9000) and the reporting service (8080), rather than an internet-facing tunnel or broad VM access. An enterprise might instead use self-hosted runners on a private network or equivalent private connectivity and workload identities.
+
+## 3. End-to-end visibility and verified evidence
+
+| View / artifact | How to investigate |
+| --- | --- |
+| GitHub Actions | Open a specific run and inspect job results, artifacts, and summaries. Compare the exact merged commit and source-run ID. |
+| GitHub Security | Open Code scanning for SARIF and CodeQL alerts; Dependency graph / Dependabot for continuous inventory monitoring. |
+| SonarQube | Open the private project's Issues and Quality Gate views; use scanner issue key and file/line to verify the actual source finding and gate. |
+| DefectDojo | Open the BankSec product and the trusted-main engagement; view findings, severity, verification status, location, mitigation, source/advisory references and import history. |
+| Jira | Open the BankSec security Kanban queue to review the three critical/high bugs, prioritize, validate, assign and track remediation. |
+| AI advisory | Open the successor Actions run's Summary and its `advisory-evidence-<source-run-id>` artifact; advisory, audit and source-run files preserve the trace. |
+
+**Evidence from the actual GitHub workflow (not merely a local model test):**
+
+- [PR 53](https://github.com/s6peter/bank-cicd-security-agents/pull/53): moved the SonarQube token from GitHub into AWS Secrets Manager, retrieved at runtime with OIDC.
+- [PR 54](https://github.com/s6peter/bank-cicd-security-agents/pull/54) and [PR 55](https://github.com/s6peter/bank-cicd-security-agents/pull/55): connected SonarQube evidence to the automatic Bedrock advisory and removed the approval pause for read-only analysis.
+- [PR 56](https://github.com/s6peter/bank-cicd-security-agents/pull/56): integrated centralized reporting. [Enterprise scan 108](https://github.com/s6peter/bank-cicd-security-agents/actions/runs/52836891908) blocked release; [advisory run 19](https://github.com/s6peter/bank-cicd-security-agents/actions/runs/52837189685) successfully published after a scoped Jira token correction. DefectDojo recorded six findings: two critical, one high, one medium, two low; Jira created three bugs (`KAN-1`, `KAN-2`, `KAN-3`).
+- [PR 57](https://github.com/s6peter/bank-cicd-security-agents/pull/57): added deterministic Jira priority mapping. [Enterprise scan 110](https://github.com/s6peter/bank-cicd-security-agents/actions/runs/52841109507) on the merged commit again blocked release at SonarQube, while [advisory run 21](https://github.com/s6peter/bank-cicd-security-agents/actions/runs/52841753313) succeeded. Direct read-only API verification found the same six DefectDojo IDs and exactly the same three Jira bugs (two Highest, one High), with no duplicate records or automatic status changes.
+
+This gives a DevSecOps engineer traceability from the scanned commit, through the original security decision and normalized finding, to the AI's recommendation, centralized security dashboard, and developer work item. A traceable record does not itself prove the finding is exploitable or the fix is correct. Private dashboard URLs, account identifiers, and credentials are intentionally not published in this README. Direct per-finding SonarQube and DefectDojo hyperlinks in Jira are a useful next improvement; current tickets contain the scanner issue key/location, DefectDojo finding ID and GitHub run links.
+
+## 4. Controls, boundaries and next steps
+
+- **No deployment yet.** A future GitOps/CD stage can publish the exact approved image to a private registry, sign its immutable digest and attach SBOM/provenance attestations, update Helm values in the GitOps repository via a reviewed PR, and let Argo CD deploy to the development Kubernetes cluster. Those release and deployment controls are proposed, not demonstrated here. No production cluster or registry promotion is configured.
+- **No autonomous high-risk patching.** A separate [manual remediation workflow](.github/workflows/security-remediate.yml) requires environment review. Policy allows only bounded eligible patches with independent review, tests, protected paths, and a proposed PR; never automatic merge. The main automatic advisory is read-only. SonarQube findings are all review-only. Manual remediation and a full developer fix → re-scan → green release loop are not demonstrated by the reporting evidence above.
+- **Coverage is not completeness.** Semgrep, CodeQL, SonarQube and Trivy have different rules and coverage. Trivy supports secret scanning, but the current normalizer handles vulnerabilities and misconfigurations, not Trivy `Secrets` records; do not claim end-to-end secret detection from that path. SonarQube identified the hard-coded-secret findings used for the lab. JFrog Artifactory/Xray, DAST, image signing and Kubernetes admission enforcement are not integrated in this repository.
+- **GitHub feature conditions.** This is a public repository with CodeQL default setup. The YAML currently skips Dependency Review on private repos (including licensed private repos unless the condition is changed), and SBOM attestation is limited to public push runs. SARIF upload is best-effort; evidence artifacts remain available even where Code Scanning access is unavailable. On private repos, check feature entitlement and explicitly configure license policy rather than assuming it is enforced. GitHub Actions evidence has retention limits (typically 30 days, build/SBOM 90 days); enterprise retention and access policies should be defined accordingly.
+- **Security triage process.** Add an explicit Jira review queue/status and direct scanner/finding hyperlinks. Human validation, SLA/ownership, exception handling and a confirmed remediation/closure loop are the next practical steps. Never infer closure solely from an absent finding in a filtered advisory. Review and rotate tokens; the lab token has bounded lifetime and the source systems' rotation must be coordinated.
+
+## 5. Run locally (development and deterministic testing)
 
 ```bash
 docker compose up --build
 ```
 
-Open:
-
-```text
-http://localhost:3100
-```
-
-Useful endpoints:
+Open `http://localhost:3100`. Useful API calls:
 
 ```bash
 curl http://localhost:8000/health
@@ -63,166 +202,41 @@ curl -X POST http://localhost:8000/votes \
   -d '{"season":"summer"}'
 ```
 
-Stop and remove the database volume:
+Stop containers without losing data using `docker compose down`. Only use `docker compose down -v` if you intend to delete the local database volume and its data.
 
-```bash
-docker compose down -v
-```
-
-## Security Pipeline
-
-The pull-request security workflow scans this multi-language repo with:
-
-- Semgrep matrix jobs for `python`, `javascript-typescript`, `go`, and `node`
-- Trivy filesystem/dependency scanning across the full repo
-- GitHub dependency review (public repos / GHAS only — see below)
-- SBOM and provenance evidence
-- BankSec normalization, SARIF export, and policy gate
-
-CodeQL and JFrog Xray are intentionally disabled.
-
-### Controls degraded on a private repo without GHAS
-
-Some GitHub-native controls require the Dependency Graph and GitHub Advanced
-Security, which are not available on a private repository without a GHAS
-licence. Rather than fail every pull request, the workflow skips them:
-
-| Control | State | Compensating control |
-| --- | --- | --- |
-| `dependency-review` job | Skipped while the repo is private | Trivy filesystem scan covers dependency CVEs |
-| Deny GPL-3.0 / AGPL-3.0 licences | **Not enforced** | None — no substitute licence gate is configured |
-| SARIF upload to code scanning | Best-effort (`continue-on-error`) | SARIF is retained as a build artifact for 30 days |
-| SBOM attestation | Push events on public repos only | SBOM still generated and uploaded as an artifact |
-
-Each of these re-enables automatically if the repository is made public or a
-GHAS licence is applied — no workflow change required. The licence-denial gap
-is the only one with no substitute today; close it with a dedicated licence
-scanner if that control is required.
-
-## BankSec Tooling
-
-Run the deterministic BankSec demo:
+Run the deterministic BankSec demo and tests (no Bedrock call):
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e './tools/banksec[dev,agentcore]'
+pip install -e './tools/banksec[dev]'
 
 banksec run \
   --scanner trivy \
   --scan tools/banksec/fixtures/trivy.json \
-  --repo . \
-  --output-dir artifacts/demo
+  --repo . --output-dir artifacts/demo
 
 pytest tools/banksec/tests
 banksec verify-audit artifacts/demo/audit.jsonl
 ```
 
-The remediation workflow is intentionally separate and manually approved. The pull-request workflow
-does not receive AWS credentials.
-
-### AI advisory triage for findings requiring human review
-
-The controlled Bedrock workflow now collects limited dependency evidence for restricted
-findings and asks the existing finding interpreter for a **read-only recommendation**.
-It writes `artifacts/advisory-tickets.json` with the authoritative scan facts, risk
-assessment, dependency evidence, recommendation and validation checklist. The
-default limit is ten advisories per run, highest risk first; remaining finding IDs
-are recorded. No issue or PR is opened from this advisory; high-risk findings
-never enter the automatic patch applier. Model output is untrusted until reviewed.
-The independent enterprise security scan and high-risk gate remain unchanged.
-
-Use the existing manually approved Controlled Bedrock remediation workflow with
-`apply_patch=false`; after review and deployment of the code to the default branch,
-the advisory artifact can be inspected without changing dependencies. The local
-CLI supports `--use-bedrock --maximum-patches 0 --maximum-advisories 10` for an
-advisory-only run; calling Bedrock requires authorized AWS credentials.
-
-### SonarQube source-finding adapter
-
-The existing BankSec interpreter can now normalize a SonarQube issues-search JSON
-document containing an `issues` list. Use the project-scoped analysis token from
-the authorized environment; never store tokens or raw private reports in Git.
+For a permitted SonarQube issues-search JSON export, the adapter can normalize an `issues` list and create a deterministic advisory without cloud access:
 
 ```bash
 banksec run --scanner sonarqube --scan sonar-issues.json --repo . --output-dir artifacts/sonar
-banksec advisory --input artifacts/sonar/advisory-inputs.json --repo . \
-  --output-dir artifacts/sonar-advisory
+banksec advisory --input artifacts/sonar/advisory-inputs.json \
+  --repo . --output-dir artifacts/sonar-advisory
 ```
 
-The adapter selects security findings, retains the scanner issue key and
-repository-relative line range, maps the security-impact severity (not CVSS),
-and leaves reachability and dependency fix versions unknown. All SonarQube
-findings are review-only, including low-severity findings; no automatic patch
-is permitted. The advisory output is a draft, not a Jira submission. Use
-`--use-bedrock` on the advisory command only when authorized; the model invocation
-consumes AWS inference tokens.
+Use `--use-bedrock` only with authorized AWS credentials; model inference consumes AWS resources. Never commit private scanner reports or actual tokens. The production-style proof is the automatic GitHub Actions workflow, not manual local publication.
 
-On trusted main, CI submits analysis with the project-scoped token obtained from AWS
-Secrets Manager. It waits for the scanner's own compute-engine task and requests
-the quality gate by that task's analysis ID. If the security-rating condition
-fails, CI captures a bounded current-main issue snapshot, checks that the branch
-analysis timestamp advances within this scan window and does not change during
-collection, then uploads only the advisory packet and provenance metadata.
-SonarQube's issues API is current-state rather than historical; this check is
-not an immutable historical issue export. The existing CI concurrency control
-limits overlapping main runs. Scanner or connectivity errors still fail closed
-but do not trigger the SonarQube advisory.
+## Implementation references
 
-The existing separate advisory workflow accepts the artifact only from an actual
-failed SonarQube security-gate step on a trusted main push with matching source
-SHA. It invokes Bedrock using a separate main-only advisory environment and produces
-a draft artifact and workflow summary. The original SonarQube quality gate
-remains authoritative; no Jira submission or automatic patch is performed.
-
-### Integrated handoff after an enterprise scan
-
-Once the workflow definitions have been reviewed and merged to main, the regular
-enterprise scan produces bounded `advisory-inputs.json` even without AWS
-credentials. If its Trivy policy gate fails, GitHub automatically triggers
-`AI advisory for blocked security findings`. Same-repository PR, main-push and
-scheduled runs qualify. The new workflow checks the exact upstream job/gate and
-downloads that run's evidence as data, checks out only trusted default-branch
-code, and uses the separate main-only `security-advisory` environment.
-Read-only analysis starts automatically without a manual approval. Its dedicated
-OIDC IAM role (BANKSEC_ADVISORY_ROLE_ARN) permits only invocation of the approved
-US Nova Pro inference profile, including the required Regional model resources.
-The separate `security-remediation` environment still requires a human reviewer
-for the manual workflow that can apply a proposed patch and open a PR. The advisory job has read-only GitHub access, no patch
-command, no issue/PR write permission, and never changes the original gate.
-Review `advisory-evidence-<source-run-id>/advisory-tickets.json` in the successor
-workflow. This initial automatic handoff covers dependency findings from Trivy;
-extend it to other scanners after equivalent evidence validation.
-
-The handoff is intentionally compact: only normalized policy-selected vulnerability
-records and matching dependency requirements are included. The full Trivy report,
-normalized findings and assessments remain in the upstream evidence artifact.
-Long descriptions and reference lists are bounded; the packet records the number
-of findings omitted by its byte or record budget, and the consumer reports pending
-finding IDs and omitted count rather than implying complete coverage. The most
-urgent findings are selected first, with at most ten AI investigations per run.
-
-### End-to-end enterprise CI layout
-
-1. **Developer PR:** four Semgrep jobs and Trivy repository/SCA scan publish SARIF
-   to GitHub Security. Tests and dependency review validate the proposed change.
-2. **Candidate artifact:** an isolated matrix builds the three application
-   images, generates CycloneDX SBOMs and scans the exact images with Trivy. Image
-   ID, SBOM, raw scanner results, SARIF and advisory packet are retained together.
-   These are local runner candidate images; no registry publication or deployment.
-3. **Inventory:** the trusted main push submits the exact image SBOM's package
-   URLs and available dependency relationships to GitHub's dependency graph, with
-   a stable per-service snapshot correlator. Vulnerable inventory is still useful
-   for monitoring; submitting it does not approve release.
-4. **AI investigation:** failed source, Semgrep, SonarQube security-rating or image security gates trigger
-   one automatic advisory workflow. It gathers only the matched evidence packets,
-   processes the highest-risk ten findings across them, and emits review drafts.
-   The main-only advisory environment controls model access, with no patch credentials.
-5. **Developer feedback:** the advisory workflow summary and artifact show the
-   findings and draft recommendations. A separate least-privilege publisher links
-   that evidence on the matching open pull request, only if its head has not moved.
-6. **Release readiness:** a single aggregate check requires the applicable tests,
-   source and image gates, and main-branch inventory submission. It does not deploy.
-   The application team fixes dependencies through reviewed PRs, with rescanning.
-   A real release system would push/sign only the exact approved image digest and
-   require this gate before promotion; no production registry or cluster is configured.
+- [Security scanner and release gate](.github/workflows/security-scan.yml)
+- [Automatic AI advisory, PR feedback and reporting](.github/workflows/security-advisory.yml)
+- [Manually approved remediation workflow](.github/workflows/security-remediate.yml)
+- [SonarQube project configuration](sonar-project.properties) and [analysis evidence collector](tools/banksec/scripts/sonar_collect.py)
+- [SBOM inventory submission](tools/banksec/scripts/sbom_snapshot.py)
+- [BankSec source code](tools/banksec/src/banksec_agents/) and [tests](tools/banksec/tests/)
+- [Structured advisory publisher](tools/banksec/src/banksec_agents/publish_advisory.py)
+- [Remediation policy](policies/remediation-policy.json) and [Semgrep rules](config/semgrep.yml)
