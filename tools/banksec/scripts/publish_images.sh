@@ -15,6 +15,7 @@ validate_candidate() {
   [[ "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]
   [[ "$expected" == "$(cat "$root/evidence-$service/image-id.txt")" ]]
   [[ "$(docker image inspect --format '{{.Id}}' "$(candidate_ref "$service")")" == "$expected" ]]
+  python3 "$(dirname "$0")/oci_candidate.py" "$dir/image.tar.gz" "$expected" > "$dir/oci.json"
 }
 case "${1:-}" in
   validate)
@@ -55,6 +56,10 @@ case "${1:-}" in
       docker push "$destination" | tee "$root/push-$service.log"
       digest="$(awk '$2=="digest:" && $4=="size:" {print $3}' "$root/push-$service.log")"
       [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+      recorded_tag="$(jq -er .tag_digest "$root/$service/oci.json")"
+      recorded_manifest="$(jq -er .manifest_digest "$root/$service/oci.json")"
+      recorded_config="$(jq -er .config_digest "$root/$service/oci.json")"
+      [[ "$digest" == "$recorded_tag" ]] || { echo "Registry descriptor differs from saved descriptor" >&2; exit 1; }
       tagged_ref="$package@$digest"
       raw="$(docker buildx imagetools inspect --raw "$tagged_ref")"
       if jq -e 'has("manifests")' <<< "$raw" >/dev/null; then
@@ -65,12 +70,17 @@ case "${1:-}" in
       else
         digest_ref="$tagged_ref"
       fi
-      jq -e --arg expected "$expected" 'if .config.digest==$expected then true else error("registry image config differs from scanned candidate") end' <<< "$raw" >/dev/null
+      [[ "${digest_ref##*@}" == "$recorded_manifest" ]]
+      jq -e --arg expected "$recorded_config" 'if .config.digest==$expected then true else error("registry image config differs from saved candidate") end' <<< "$raw" >/dev/null
+      # Pull the exact deployment manifest. Containerd reports a descriptor
+      # digest while the classic image store reports a config digest.
       docker pull --platform "$platform" "$digest_ref"
-      [[ "$(docker image inspect --format '{{.Id}}' "$digest_ref")" == "$expected" ]]
+      pulled="$(docker image inspect --format '{{.Id}}' "$digest_ref")"
+      [[ "$pulled" == "$recorded_manifest" || "$pulled" == "$recorded_config" ]]
       jq -nc --arg service "$service" --arg tag "$destination" --arg ref "$digest_ref" \
         --arg tag_ref "$tagged_ref" --arg platform "$platform" --arg id "$expected" \
-        '{service:$service,tag:$tag,image:$ref,tag_digest:$tag_ref,platform:$platform,scanned_image_id:$id}' >> "$root/published.jsonl"
+        --arg config "$recorded_config" \
+        '{service:$service,tag:$tag,image:$ref,tag_digest:$tag_ref,platform:$platform,scanned_image_id:$id,config_digest:$config}' >> "$root/published.jsonl"
     done
     jq -s --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
       '{source_sha:$sha,source_run_id:$run,publication_attempt:$attempt,images:.}' "$root/published.jsonl" > "$root/release-images.json"
