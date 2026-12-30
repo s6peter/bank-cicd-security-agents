@@ -229,9 +229,12 @@ def publish_jira(results: list[dict], dojo_ids: dict[str, int], token: str) -> d
             + item["mitigation"] + "\n\n"
             f"DefectDojo finding ID: {dojo_ids[item['id']]} (private lab dashboard)"
         )
+        # BankSec Jira priority IDs were verified against the target site.
+        # Use the deterministic risk band, not model-generated severity text.
         fields = {
             "summary": f"[BankSec {item['band'].upper()}] {item['title']}"[:250],
             "description": adf(description),
+            "priority": {"id": {"critical": "1", "high": "2"}[item["band"]]},
         }
         if existing:
             key = existing[0]["key"]
