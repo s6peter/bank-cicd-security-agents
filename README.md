@@ -171,7 +171,7 @@ but do not trigger the SonarQube advisory.
 
 The existing separate advisory workflow accepts the artifact only from an actual
 failed SonarQube security-gate step on a trusted main push with matching source
-SHA. It invokes Bedrock using the protected remediation environment and produces
+SHA. It invokes Bedrock using a separate main-only advisory environment and produces
 a draft artifact and workflow summary. The original SonarQube quality gate
 remains authoritative; no Jira submission or automatic patch is performed.
 
@@ -183,9 +183,12 @@ credentials. If its Trivy policy gate fails, GitHub automatically triggers
 `AI advisory for blocked security findings`. Same-repository PR, main-push and
 scheduled runs qualify. The new workflow checks the exact upstream job/gate and
 downloads that run's evidence as data, checks out only trusted default-branch
-code, and uses the existing protected security-remediation environment. A
-reviewer may approve that environment before the AI call; no manual workflow
-dispatch is necessary. The advisory job has read-only GitHub access, no patch
+code, and uses the separate main-only `security-advisory` environment.
+Read-only analysis starts automatically without a manual approval. Its dedicated
+OIDC IAM role (BANKSEC_ADVISORY_ROLE_ARN) permits only invocation of the approved
+US Nova Pro inference profile, including the required Regional model resources.
+The separate `security-remediation` environment still requires a human reviewer
+for the manual workflow that can apply a proposed patch and open a PR. The advisory job has read-only GitHub access, no patch
 command, no issue/PR write permission, and never changes the original gate.
 Review `advisory-evidence-<source-run-id>/advisory-tickets.json` in the successor
 workflow. This initial automatic handoff covers dependency findings from Trivy;
@@ -214,7 +217,7 @@ urgent findings are selected first, with at most ten AI investigations per run.
 4. **AI investigation:** failed source, Semgrep, SonarQube security-rating or image security gates trigger
    one automatic advisory workflow. It gathers only the matched evidence packets,
    processes the highest-risk ten findings across them, and emits review drafts.
-   The protected environment controls Bedrock access, with no patch credentials.
+   The main-only advisory environment controls model access, with no patch credentials.
 5. **Developer feedback:** the advisory workflow summary and artifact show the
    findings and draft recommendations. A separate least-privilege publisher links
    that evidence on the matching open pull request, only if its head has not moved.
