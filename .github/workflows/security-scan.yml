@@ -316,7 +316,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SONAR_HOST_URL"
-          curl --silent --show-error --fail --connect-timeout 10 --max-time 30 "$SONAR_HOST_URL/api/system/status" | jq -e ".status == "UP"" > /dev/null
+          curl --silent --show-error --fail --connect-timeout 10 --max-time 30 "$SONAR_HOST_URL/api/system/status" | jq -e '.status == "UP"' > /dev/null
       - name: Analyze trusted main and enforce SonarQube quality gate
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
