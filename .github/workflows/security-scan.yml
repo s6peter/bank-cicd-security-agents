@@ -283,9 +283,55 @@ jobs:
               --input "$RUNNER_TEMP/snapshot-$service.json"
           done
 
+  sonarqube-main:
+    name: SonarQube main analysis and quality gate
+    if: github.event_name == "push" && github.ref == "refs/heads/main"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: sonar-main
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate private network configuration
+        env:
+          TS_CLIENT_ID: ${{ vars.TS_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          test -n "$TS_CLIENT_ID" && test -n "$TS_AUDIENCE" || { echo "::error::Private SonarQube runner connectivity is not configured"; exit 1; }
+      - name: Connect ephemeral runner to private network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:banksec-ci
+      - name: Verify SonarQube is reachable
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$SONAR_HOST_URL"
+          curl --silent --show-error --fail --connect-timeout 10 --max-time 30 "$SONAR_HOST_URL/api/system/status" | jq -e '.status == "UP"' > /dev/null
+      - name: Analyze trusted main and enforce SonarQube quality gate
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$SONAR_TOKEN"
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -e SONAR_HOST_URL -e SONAR_TOKEN -e SONAR_USER_HOME=/tmp/.sonar \
+            -v "$GITHUB_WORKSPACE:/usr/src" -w /usr/src \
+            sonarsource/sonar-scanner-cli@sha256:8bb84373f00346f9a579adb7ccb2999f8cd050ab7167fa9ae08a16069de03c84
+
   release-readiness:
     name: Enterprise release readiness (no deployment)
-    needs: [semgrep-code-scan, trivy-filesystem-scan, test-and-sbom, dependency-review, container-image-security, dependency-inventory]
+    needs: [semgrep-code-scan, trivy-filesystem-scan, test-and-sbom, dependency-review, container-image-security, dependency-inventory, sonarqube-main]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -298,6 +344,7 @@ jobs:
           DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           IMAGES: ${{ needs.container-image-security.result }}
           INVENTORY: ${{ needs.dependency-inventory.result }}
+          SONAR: ${{ needs.sonarqube-main.result }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -306,5 +353,10 @@ jobs:
           test "$TESTS" = success
           test "$IMAGES" = success
           test "$DEPENDENCY_REVIEW" = success || test "$DEPENDENCY_REVIEW" = skipped
-          if [ "$EVENT" = push ]; then test "$INVENTORY" = success; fi
+          if [ "$EVENT" = push ]; then
+            test "$INVENTORY" = success
+            test "$SONAR" = success
+          else
+            test "$SONAR" = skipped
+          fi
           echo "Candidate passed security and build checks; no deployment performed"
