@@ -138,6 +138,31 @@ the advisory artifact can be inspected without changing dependencies. The local
 CLI supports `--use-bedrock --maximum-patches 0 --maximum-advisories 10` for an
 advisory-only run; calling Bedrock requires authorized AWS credentials.
 
+### SonarQube source-finding adapter
+
+The existing BankSec interpreter can now normalize a SonarQube issues-search JSON
+document containing an `issues` list. Use the project-scoped analysis token from
+the authorized environment; never store tokens or raw private reports in Git.
+
+```bash
+banksec run --scanner sonarqube --scan sonar-issues.json --repo . --output-dir artifacts/sonar
+banksec advisory --input artifacts/sonar/advisory-inputs.json --repo . \
+  --output-dir artifacts/sonar-advisory
+```
+
+The adapter selects security findings, retains the scanner issue key and
+repository-relative line range, maps the security-impact severity (not CVSS),
+and leaves reachability and dependency fix versions unknown. All SonarQube
+findings are review-only, including low-severity findings; no automatic patch
+is permitted. The advisory output is a draft, not a Jira submission. Use
+`--use-bedrock` on the advisory command only when authorized; the model invocation
+consumes AWS inference tokens.
+
+This adapter is the first stage of the integration. The automatic CI handoff
+still needs exact-analysis evidence collection and qualification of a genuine
+SonarQube quality-gate failure (not a scanner or connectivity error). The
+existing SonarQube quality gate remains authoritative and unchanged.
+
 ### Integrated handoff after an enterprise scan
 
 Once the workflow definitions have been reviewed and merged to main, the regular

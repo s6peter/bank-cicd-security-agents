@@ -162,6 +162,8 @@ class RemediationPipeline:
             "human_review_required": True,
             "applied": False,
             "finding": {
+                "scanner": finding.scanner,
+                "scanner_issue_id": finding.scanner_issue_id,
                 "component": finding.component,
                 "cves": finding.cves,
                 "rule_id": finding.rule_id,
@@ -171,6 +173,8 @@ class RemediationPipeline:
                 "scanner_fixed_version": finding.fixed_version,
                 "package_type": finding.package_type,
                 "location": finding.location.path,
+                "start_line": finding.location.start_line,
+                "end_line": finding.location.end_line,
             },
             "policy_reasons": assessment.policy_reasons,
             "dependency_evidence": evidence,
@@ -182,6 +186,13 @@ class RemediationPipeline:
                 "Run application tests and rescan before human review",
             ],
         }
+        if finding.scanner == "sonarqube":
+            advisory["validation_required"] = [
+                "Review the flagged source location and rule in SonarQube",
+                "Verify exploitability and reachability with application context",
+                "Review the proposed code fix with the application owner",
+                "Run application tests and SonarQube analysis again; require the original gate",
+            ]
         if self.team is None:
             advisory["status"] = "bedrock_not_enabled"
         else:

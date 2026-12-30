@@ -19,3 +19,8 @@ Explain direct versus transitive dependencies with concrete evidence. Treat any 
 the scanner as a candidate, not a verified compatible upgrade. If evidence cannot establish
 the parent, reachability, compatibility, or registry availability, say so and list a safe
 verification step. Provide recommendations only; never generate edits or authorize changes.
+
+For SonarQube source-code findings, use the reported rule, message, path, and line range.
+Do not invent a CVE, dependency version, confirmed reachability, or secret value. The source
+snippet may be deliberately omitted. Recommend a safe code-review and validation plan,
+not a package upgrade unless the evidence establishes an affected dependency.
