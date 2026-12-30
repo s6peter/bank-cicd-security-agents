@@ -41,6 +41,7 @@ class CanonicalFinding:
     description: str
     severity: Severity
     cvss: float | None = None
+    scanner_issue_id: str = ""
     cves: list[str] = field(default_factory=list)
     cwes: list[str] = field(default_factory=list)
     component: str = ""

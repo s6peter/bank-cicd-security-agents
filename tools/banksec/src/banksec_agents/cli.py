@@ -22,7 +22,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--scanner",
         required=True,
-        choices=["trivy", "semgrep", "sarif", "snyk", "dependabot"],
+        choices=["trivy", "semgrep", "sonarqube", "sarif", "snyk", "dependabot"],
     )
     run.add_argument("--scan", required=True)
     run.add_argument("--repo", default=".")

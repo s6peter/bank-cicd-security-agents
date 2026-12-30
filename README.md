@@ -138,6 +138,43 @@ the advisory artifact can be inspected without changing dependencies. The local
 CLI supports `--use-bedrock --maximum-patches 0 --maximum-advisories 10` for an
 advisory-only run; calling Bedrock requires authorized AWS credentials.
 
+### SonarQube source-finding adapter
+
+The existing BankSec interpreter can now normalize a SonarQube issues-search JSON
+document containing an `issues` list. Use the project-scoped analysis token from
+the authorized environment; never store tokens or raw private reports in Git.
+
+```bash
+banksec run --scanner sonarqube --scan sonar-issues.json --repo . --output-dir artifacts/sonar
+banksec advisory --input artifacts/sonar/advisory-inputs.json --repo . \
+  --output-dir artifacts/sonar-advisory
+```
+
+The adapter selects security findings, retains the scanner issue key and
+repository-relative line range, maps the security-impact severity (not CVSS),
+and leaves reachability and dependency fix versions unknown. All SonarQube
+findings are review-only, including low-severity findings; no automatic patch
+is permitted. The advisory output is a draft, not a Jira submission. Use
+`--use-bedrock` on the advisory command only when authorized; the model invocation
+consumes AWS inference tokens.
+
+On trusted main, CI submits analysis with the project-scoped token obtained from AWS
+Secrets Manager. It waits for the scanner's own compute-engine task and requests
+the quality gate by that task's analysis ID. If the security-rating condition
+fails, CI captures a bounded current-main issue snapshot, checks that the branch
+analysis timestamp advances within this scan window and does not change during
+collection, then uploads only the advisory packet and provenance metadata.
+SonarQube's issues API is current-state rather than historical; this check is
+not an immutable historical issue export. The existing CI concurrency control
+limits overlapping main runs. Scanner or connectivity errors still fail closed
+but do not trigger the SonarQube advisory.
+
+The existing separate advisory workflow accepts the artifact only from an actual
+failed SonarQube security-gate step on a trusted main push with matching source
+SHA. It invokes Bedrock using the protected remediation environment and produces
+a draft artifact and workflow summary. The original SonarQube quality gate
+remains authoritative; no Jira submission or automatic patch is performed.
+
 ### Integrated handoff after an enterprise scan
 
 Once the workflow definitions have been reviewed and merged to main, the regular
@@ -174,7 +211,7 @@ urgent findings are selected first, with at most ten AI investigations per run.
    URLs and available dependency relationships to GitHub's dependency graph, with
    a stable per-service snapshot correlator. Vulnerable inventory is still useful
    for monitoring; submitting it does not approve release.
-4. **AI investigation:** failed source, Semgrep or image security gates trigger
+4. **AI investigation:** failed source, Semgrep, SonarQube security-rating or image security gates trigger
    one automatic advisory workflow. It gathers only the matched evidence packets,
    processes the highest-risk ten findings across them, and emits review drafts.
    The protected environment controls Bedrock access, with no patch credentials.

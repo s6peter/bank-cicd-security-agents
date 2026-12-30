@@ -20,8 +20,8 @@ def run_handoff(
     if maximum < 0 or maximum > 10:
         raise ValueError("maximum must be between zero and ten")
     sources = [source] if isinstance(source, Path) else source
-    if not sources or len(sources) > 8:
-        raise ValueError("one to eight scanner packets are required")
+    if not sources or len(sources) > 9:
+        raise ValueError("one to nine scanner packets are required")
     records = []
     omitted_count = 0
     for path in sources:

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .models import CanonicalFinding, Location, normalize_severity
+from .sonar_ingest import parse_sonarqube
 
 
 def _cvss(value: Any) -> float | None:
@@ -207,6 +208,7 @@ def parse_dependabot(document: dict[str, Any] | list[dict[str, Any]]) -> list[Ca
 
 PARSERS: dict[str, Callable[[dict[str, Any]], list[CanonicalFinding]]] = {
     "trivy": parse_trivy,
+    "sonarqube": parse_sonarqube,
     "semgrep": parse_semgrep,
     "sarif": parse_sarif,
     "snyk": parse_snyk,

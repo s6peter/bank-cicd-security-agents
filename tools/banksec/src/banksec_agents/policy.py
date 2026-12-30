@@ -34,7 +34,10 @@ def decide(
     reasons: list[str] = []
     location = finding.location.path
 
-    if finding.end_of_life:
+    if finding.scanner == "sonarqube":
+        disposition = Disposition.HUMAN_REVIEW
+        reasons.append("SonarQube source findings require review; no automatic patches")
+    elif finding.end_of_life:
         disposition = Disposition.HUMAN_REVIEW
         reasons.append("EOL replacements require an approved migration plan")
     elif finding.component and not finding.fixed_version:

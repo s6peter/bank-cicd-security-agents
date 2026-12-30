@@ -46,7 +46,7 @@ def write_packet(destination: Path, repo: Path, findings: list[CanonicalFinding]
         "records": [],
         "total_eligible": len(findings),
         "omitted_count": len(findings),
-        "full_evidence": "findings.json and assessments.json in the upstream Trivy artifact",
+        "full_evidence": "findings.json and assessments.json in the upstream scanner artifact",
     }
     for finding in findings:
         if len(packet["records"]) >= MAX_INPUTS:
