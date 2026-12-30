@@ -14,7 +14,7 @@ import (
 func main() {
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
-		databaseURL = "postgres://voting:voting@localhost:5432/voting?sslmode=disable"
+		log.Fatal("DATABASE_URL is required")
 	}
 
 	pollSeconds, err := strconv.Atoi(os.Getenv("POLL_SECONDS"))

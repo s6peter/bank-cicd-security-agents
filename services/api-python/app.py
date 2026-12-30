@@ -3,13 +3,25 @@ from datetime import datetime, timezone
 
 import psycopg
 from flask import Flask, jsonify, request
-from flask_cors import CORS
+from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 
 SEASONS = ["spring", "summer", "fall", "winter"]
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://voting:voting@localhost:5432/voting")
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 app = Flask(__name__)
-CORS(app)
+# All browser traffic uses the same-origin Express proxy. No permissive CORS.
+app.config.update(
+    SECRET_KEY=os.environ["FLASK_SECRET_KEY"],
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "true",
+)
+CSRFProtect(app)
+
+
+@app.errorhandler(CSRFError)
+def csrf_error(_error):
+    return jsonify({"error": "Invalid or expired CSRF token. Refresh and try again."}), 400
 
 
 def connection():
@@ -41,12 +53,22 @@ def health():
 
 @app.get("/options")
 def options():
-    return jsonify({"question": "What is your favorite season?", "options": SEASONS})
+    response = jsonify({
+        "question": "What is your favorite season?",
+        "options": SEASONS,
+        "csrf_token": generate_csrf(),
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.post("/votes")
 def vote():
-    body = request.get_json(silent=True) or {}
+    if not request.is_json:
+        return jsonify({"error": "JSON content required"}), 415
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
     season = str(body.get("season", "")).lower()
     if season not in SEASONS:
         return jsonify({"error": f"season must be one of: {', '.join(SEASONS)}"}), 400

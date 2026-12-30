@@ -8,6 +8,7 @@ import json
 import os
 import re
 import uuid
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
@@ -19,6 +20,11 @@ import boto3
 REPO = "s6peter/bank-cicd-security-agents"
 SEVERITIES = {"critical", "high", "medium", "low", "info"}
 MAX_BYTES = 2_000_000
+REPORTING_POLICY = json.loads(
+    files("banksec_agents").joinpath("resources", "policies", "reporting-network.json")
+    .read_text(encoding="utf-8")
+)
+DOJO_NETWORK = ipaddress.ip_network(REPORTING_POLICY["defectdojo_allowed_cidr"])
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -156,7 +162,7 @@ def publish_dojo(results: list[dict], url: str, token: str, engagement: int) -> 
     if (parsed.scheme != "http" or parsed.port != 8080 or parsed.path
             or parsed.query or parsed.fragment or parsed.username or parsed.password
             or ipaddress.ip_address(parsed.hostname or "")
-            not in ipaddress.ip_network("100.64.0.0/10")
+            not in DOJO_NETWORK
             or engagement <= 0):
         raise ValueError("unexpected lab DefectDojo destination")
     base = url + "/api/v2"

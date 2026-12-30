@@ -101,3 +101,11 @@ def test_jira_skips_nonblocking_findings(monkeypatch):
     with patch("banksec_agents.publish_advisory.request_json") as request:
         assert publish_jira(normalized(evidence("medium"), "1", "2"), {}, "fake") == {}
         request.assert_not_called()
+
+@pytest.mark.parametrize("destination", ["http://203.0.113.10:8080", "http://100.64.0.1:9000"])
+def test_dojo_network_policy_rejects_unapproved_destinations(destination):
+    findings = normalized(evidence(), "123", "456")
+    with patch("banksec_agents.publish_advisory.request_json") as request:
+        with pytest.raises(ValueError, match="unexpected lab DefectDojo destination"):
+            publish_dojo(findings, destination, "fake", 4)
+        request.assert_not_called()
