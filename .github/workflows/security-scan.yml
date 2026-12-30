@@ -443,7 +443,10 @@ jobs:
   publish-approved-images:
     name: Publish approved images to GHCR
     needs: [release-readiness]
+    # The aggregate gate explicitly handles PR-only checks skipped on main.
+    # Override implicit success() across transitive dependencies, not the gate.
     if: >-
+      always() && !cancelled() &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.release-readiness.result == 'success'
     runs-on: ubuntu-latest

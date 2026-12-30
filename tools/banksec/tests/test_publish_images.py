@@ -107,3 +107,13 @@ def test_bad_archive_checksum_fails_validation(publisher):
     (root / "api-python" / "image.tar.gz").write_bytes(b"tampered")
     assert run("validate", env).returncode != 0
     assert not (root.parent / "docker.log").exists()
+
+
+def test_workflow_publish_guard_checks_aggregate_not_skipped_pr_only_job():
+    workflow = SCRIPT.parents[3] / ".github" / "workflows" / "security-scan.yml"
+    publish = workflow.read_text().split("\n  publish-approved-images:", 1)[1]
+    assert "needs: [release-readiness]" in publish
+    assert "always() && !cancelled()" in publish
+    assert "needs.release-readiness.result == 'success'" in publish
+    assert "github.event_name == 'push'" in publish
+    assert "github.ref == 'refs/heads/main'" in publish
