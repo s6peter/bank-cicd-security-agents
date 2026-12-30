@@ -291,11 +291,18 @@ jobs:
     environment: sonar-main
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Connect ephemeral runner to private SonarQube network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:banksec-ci
       - name: Verify SonarQube is reachable
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
