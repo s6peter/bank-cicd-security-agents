@@ -310,13 +310,28 @@ jobs:
           set -euo pipefail
           test -n "$SONAR_HOST_URL"
           curl --silent --show-error --fail --connect-timeout 10 --max-time 30 "$SONAR_HOST_URL/api/system/status" | jq -e '.status == "UP"' > /dev/null
+      - name: Assume the Queen G SonarQube secret-reader role using GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ vars.BANKSEC_SONAR_ROLE_ARN }}
+          aws-region: us-east-1
+          allowed-account-ids: "730335466485"
+          role-session-name: banksec-sonar-${{ github.run_id }}
+          role-duration-seconds: 900
       - name: Analyze trusted main and enforce SonarQube quality gate
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_SECRET_ARN: ${{ vars.BANKSEC_SONAR_SECRET_ARN }}
         run: |
           set -euo pipefail
+          test -n "$SONAR_SECRET_ARN"
+          SONAR_TOKEN=$(aws secretsmanager get-secret-value --secret-id "$SONAR_SECRET_ARN" --query SecretString --output text)
           test -n "$SONAR_TOKEN"
+          test "$SONAR_TOKEN" != None
+          printf "::add-mask::%s\n" "$SONAR_TOKEN"
+          export SONAR_TOKEN
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          echo "SonarQube analysis token retrieved securely from AWS Secrets Manager."
           docker run --rm --network host --user "$(id -u):$(id -g)" \
             -e SONAR_HOST_URL -e SONAR_TOKEN -e SONAR_USER_HOME=/tmp/.sonar \
             -v "$GITHUB_WORKSPACE:/usr/src" -w /usr/src \
