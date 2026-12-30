@@ -47,16 +47,30 @@ case "${1:-}" in
       destination="$package:$tag"
       expected="$(cat "$root/$service/image-id.txt")"
       docker tag "$source" "$destination"
-      docker push "$destination"
-      # Verify the registry manifest resolves to the exact scanned config digest.
-      digest_ref="$(docker image inspect --format '{{json .RepoDigests}}' "$destination" | jq -er --arg prefix "$package@" '[.[] | select(startswith($prefix))] | if length == 1 then .[0] else error("ambiguous published digest") end')"
-      digest="${digest_ref##*@}"
+      platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$source")"
+      [[ "$platform" == linux/amd64 ]]
+      # Docker's containerd-backed store may publish an OCI image index, including
+      # attestation descriptors. Record its tag digest, then resolve the exact
+      # single runnable platform manifest rather than treating an index as an image.
+      docker push "$destination" | tee "$root/push-$service.log"
+      digest="$(awk '$2=="digest:" && $4=="size:" {print $3}' "$root/push-$service.log")"
       [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-      docker buildx imagetools inspect --raw "$digest_ref" | jq -e --arg expected "$expected" '.config.digest == $expected' >/dev/null
-      docker pull "$digest_ref"
+      tagged_ref="$package@$digest"
+      raw="$(docker buildx imagetools inspect --raw "$tagged_ref")"
+      if jq -e 'has("manifests")' <<< "$raw" >/dev/null; then
+        child="$(jq -er '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64")] | if length==1 then .[0].digest else error("expected one linux/amd64 image manifest") end' <<< "$raw")"
+        [[ "$child" =~ ^sha256:[0-9a-f]{64}$ ]]
+        digest_ref="$package@$child"
+        raw="$(docker buildx imagetools inspect --raw "$digest_ref")"
+      else
+        digest_ref="$tagged_ref"
+      fi
+      jq -e --arg expected "$expected" 'if .config.digest==$expected then true else error("registry image config differs from scanned candidate") end' <<< "$raw" >/dev/null
+      docker pull --platform "$platform" "$digest_ref"
       [[ "$(docker image inspect --format '{{.Id}}' "$digest_ref")" == "$expected" ]]
-      jq -nc --arg service "$service" --arg tag "$destination" --arg ref "$digest_ref" --arg id "$expected" \
-        '{service:$service,tag:$tag,image:$ref,scanned_image_id:$id}' >> "$root/published.jsonl"
+      jq -nc --arg service "$service" --arg tag "$destination" --arg ref "$digest_ref" \
+        --arg tag_ref "$tagged_ref" --arg platform "$platform" --arg id "$expected" \
+        '{service:$service,tag:$tag,image:$ref,tag_digest:$tag_ref,platform:$platform,scanned_image_id:$id}' >> "$root/published.jsonl"
     done
     jq -s --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
       '{source_sha:$sha,source_run_id:$run,publication_attempt:$attempt,images:.}' "$root/published.jsonl" > "$root/release-images.json"

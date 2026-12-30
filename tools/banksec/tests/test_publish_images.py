@@ -32,16 +32,25 @@ def publisher(tmp_path):
     (tmp_path / "summary").touch()
     stub = tmp_path / "docker"
     stub.write_text(
-        "#!/usr/bin/env bash\n"
-        'echo "$*" >> "$RUNNER_TEMP/docker.log"\n'
-        'case "$1 $2" in\n'
-        '  "image inspect")\n'
-        '    if [[ "$4" == *RepoDigests* ]]; then\n'
-        '      printf \'["%s@%s"]\\n\' "${5%:*}" "$TEST_DIGEST"\n'
-        '    else printf "%s\\n" "$TEST_IMAGE_ID"; fi;;\n'
-        '  "buildx imagetools") printf \'{"config":{"digest":"%s"}}\\n\' "$TEST_IMAGE_ID";;\n'
-        '  "login ghcr.io") cat >/dev/null;;\n'
-        'esac\n'
+        """#!/usr/bin/env bash
+echo "$*" >> "$RUNNER_TEMP/docker.log"
+case "$1" in
+  image)
+    if [[ "$4" == *Architecture* ]]; then
+      printf 'linux/amd64\n'
+    else printf '%s\n' "$TEST_IMAGE_ID"; fi;;
+  push) printf 'tag: digest: %s size: 856\n' "$TEST_DIGEST";;
+  buildx)
+    if [[ "${TEST_INDEX:-}" == yes && "$5" == *"$TEST_DIGEST" ]]; then
+      jq -nc --arg child "$TEST_CHILD" \
+        '{manifests:[{digest:$child,platform:{os:"linux",architecture:"amd64"}},
+                    {digest:"sha256:attestation",platform:{os:"unknown",architecture:"unknown"}}]}'
+    else
+      jq -nc --arg id "${TEST_CONFIG_ID:-$TEST_IMAGE_ID}" '{config:{digest:$id}}'
+    fi;;
+  login) cat >/dev/null;;
+esac
+"""
     )
     stub.chmod(0o755)
     gh = tmp_path / "gh"
@@ -62,6 +71,7 @@ def publisher(tmp_path):
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "TEST_IMAGE_ID": IMAGE_ID,
         "TEST_DIGEST": DIGEST,
+        "TEST_CHILD": "sha256:" + "d" * 64,
     }
     return root, env
 
@@ -117,3 +127,22 @@ def test_workflow_publish_guard_checks_aggregate_not_skipped_pr_only_job():
     assert "needs.release-readiness.result == 'success'" in publish
     assert "github.event_name == 'push'" in publish
     assert "github.ref == 'refs/heads/main'" in publish
+
+def test_index_resolves_platform_specific_digest(publisher):
+    root, env = publisher
+    env["TEST_INDEX"] = "yes"
+    result = run("publish", env)
+    assert result.returncode == 0, result.stderr.decode()
+    import json
+
+    manifest = json.loads((root / "release-images.json").read_text())
+    assert all(item["image"].endswith("@" + env["TEST_CHILD"]) for item in manifest["images"])
+    assert all(item["tag_digest"].endswith("@" + DIGEST) for item in manifest["images"])
+    assert all(item["platform"] == "linux/amd64" for item in manifest["images"])
+
+
+def test_wrong_registry_config_does_not_produce_manifest(publisher):
+    root, env = publisher
+    env["TEST_CONFIG_ID"] = "sha256:" + "e" * 64
+    assert run("publish", env).returncode != 0
+    assert not (root / "release-images.json").exists()
