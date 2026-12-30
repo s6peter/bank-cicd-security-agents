@@ -65,14 +65,15 @@ def test_reimport_never_closes_absent_findings():
         assert b'name="push_to_jira"\r\n\r\nfalse' in args[3]
 
 
-def test_jira_create_then_update_same_key(monkeypatch):
+@pytest.mark.parametrize("band, priority_id", [("critical", "1"), ("high", "2")])
+def test_jira_create_then_update_same_key(monkeypatch, band, priority_id):
     for key, value in {
         "BANKSEC_JIRA_CLOUD_ID": "12345678-1234-1234-1234-123456789012",
         "BANKSEC_JIRA_PROJECT": "KAN", "BANKSEC_JIRA_ISSUE_TYPE": "10006",
         "BANKSEC_JIRA_EMAIL": "example@example.invalid",
     }.items():
         monkeypatch.setenv(key, value)
-    result = normalized(evidence(), "123", "456")
+    result = normalized(evidence(band), "123", "456")
     with patch("banksec_agents.publish_advisory.request_json") as request:
         request.side_effect = [{"issues": []}, {"key": "KAN-1"}]
         assert publish_jira(result, {"a" * 20: 5}, "fake") == {"a" * 20: "KAN-1"}
@@ -80,12 +81,14 @@ def test_jira_create_then_update_same_key(monkeypatch):
         assert fields["labels"] == ["banksec-" + "a" * 20]
         assert fields["project"] == {"key": "KAN"}
         assert fields["description"]["type"] == "doc"
+        assert fields["priority"] == {"id": priority_id}
     with patch("banksec_agents.publish_advisory.request_json") as request:
         request.side_effect = [{"issues": [{"key": "KAN-1"}]}, {}]
         assert publish_jira(result, {"a" * 20: 5}, "fake") == {"a" * 20: "KAN-1"}
         assert request.call_args_list[1].args[2] == "PUT"
         fields = json.loads(request.call_args_list[1].args[3])["fields"]
         assert "status" not in fields
+        assert fields["priority"] == {"id": priority_id}
 
 
 def test_jira_skips_nonblocking_findings(monkeypatch):
